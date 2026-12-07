@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using CloneProcessOn.Application;
 using CloneProcessOn.Domain;
 using CloneProcessOn.Infrastructure;
@@ -9,12 +10,18 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.FileProviders;
 
 var builder = WebApplication.CreateBuilder(args);
-const string site = "http://localhost:5189";
-const string editor = "http://127.0.0.1:5190";
+var siteOrigin = Origin(builder.Configuration["Hosting:SiteOrigin"] ?? "http://localhost:5189");
+var editorOrigin = Origin(builder.Configuration["Hosting:EditorOrigin"] ?? "http://127.0.0.1:5190");
+if (siteOrigin.Port == editorOrigin.Port || siteOrigin.Host.Equals(editorOrigin.Host, StringComparison.OrdinalIgnoreCase))
+    throw new InvalidOperationException("The site and editor must use different hosts and ports.");
+var site = siteOrigin.GetLeftPart(UriPartial.Authority);
+var editor = editorOrigin.GetLeftPart(UriPartial.Authority);
 builder.WebHost.UseUrls(site, editor);
 builder.WebHost.ConfigureKestrel(server => server.Limits.MaxRequestBodySize = DiagramService.Limit + 65536);
 builder.Services.AddDbContext<FlowDb>(db => db.UseSqlServer(builder.Configuration.GetConnectionString("Flowdesk")));
 builder.Services.AddScoped<DiagramService>();
+builder.Services.AddScoped<Permissions>();
+builder.Services.AddHostedService<TrashCleaner>();
 builder.Services.AddScoped<IPasswordHasher<Account>, PasswordHasher<Account>>();
 builder.Services.AddAntiforgery(o => o.HeaderName = "X-CSRF-Token");
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(options =>
@@ -27,8 +34,11 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     {
         var hash = context.Principal?.FindFirstValue("session");
         var db = context.HttpContext.RequestServices.GetRequiredService<FlowDb>();
+        var role = context.Principal?.FindFirstValue(ClaimTypes.Role);
+        Guid.TryParse(context.Principal?.FindFirstValue("credential"), out var credential);
         if (hash is null || !await db.Sessions.AnyAsync(s => s.TokenHash == hash &&
-            s.ExpiresAt > DateTimeOffset.UtcNow, context.HttpContext.RequestAborted))
+            s.ExpiresAt > DateTimeOffset.UtcNow && !s.Account.Disabled && s.Account.Role == role &&
+            s.Account.CredentialVersion == credential, context.HttpContext.RequestAborted))
             context.RejectPrincipal();
     };
     options.Events.OnRedirectToLogin = ctx =>
@@ -42,20 +52,38 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         return Task.CompletedTask;
     };
 });
-builder.Services.AddAuthorizationBuilder()
-    .AddPolicy("diagram.create", p => p.RequireRole(Roles.User, Roles.Admin))
-    .AddPolicy("diagram.edit_own", p => p.RequireRole(Roles.User, Roles.Admin))
-    .AddPolicy("diagram.delete_own", p => p.RequireRole(Roles.User, Roles.Admin))
-    .AddPolicy("diagram.restore", p => p.RequireRole(Roles.User))
-    .AddPolicy("diagram.share", p => p.RequireRole(Roles.User))
-    .AddPolicy("admin.metadata_view", p => p.RequireRole(Roles.Admin))
-    .AddPolicy("admin.user_manage", p => p.RequireRole(Roles.Admin));
+var authorization = builder.Services.AddAuthorizationBuilder();
+foreach (var permission in Permissions.Matrix.Where(r => r.Key != Roles.Guest)
+    .SelectMany(r => r.Value).Distinct())
+{
+    authorization.AddPolicy(permission, p => p.RequireAuthenticatedUser().RequireAssertion(async context =>
+    {
+        if (context.Resource is not HttpContext http) return false;
+        var grants = await http.RequestServices.GetRequiredService<Permissions>()
+            .For(context.User.FindFirstValue(ClaimTypes.Role), http.RequestAborted);
+        return grants.Contains(permission);
+    }));
+}
+authorization.AddPolicy("diagram.open", p => p.RequireAuthenticatedUser().RequireAssertion(async context =>
+{
+    if (context.Resource is not HttpContext http) return false;
+    var role = context.User.FindFirstValue(ClaimTypes.Role);
+    var grants = await http.RequestServices.GetRequiredService<Permissions>().For(role, http.RequestAborted);
+    return role == Roles.User || grants.Contains("diagram.edit_own");
+}));
+authorization.AddPolicy("diagram.write", p => p.RequireAuthenticatedUser().RequireAssertion(async context =>
+{
+    if (context.Resource is not HttpContext http) return false;
+    var grants = await http.RequestServices.GetRequiredService<Permissions>()
+        .For(context.User.FindFirstValue(ClaimTypes.Role), http.RequestAborted);
+    return grants.Contains("diagram.edit_own") || grants.Contains("diagram.edit_shared");
+}));
 
 var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<FlowDb>();
-    await db.Database.EnsureCreatedAsync();
+    await DatabaseUpgrade.Initialize(db);
     await AccountEndpoints.Bootstrap(db, scope.ServiceProvider.GetRequiredService<IPasswordHasher<Account>>(), builder.Configuration);
 }
 
@@ -67,13 +95,22 @@ app.UseExceptionHandler(pipe => pipe.Run(async ctx =>
 var vendor = Path.Combine(app.Environment.ContentRootPath, "third-party", "drawio", "src", "main", "webapp");
 if (!Directory.Exists(vendor)) throw new DirectoryNotFoundException("draw.io webapp is missing. See README.md.");
 var adapter = Path.Combine(app.Environment.ContentRootPath, "Editor");
-app.MapWhen(ctx => ctx.Connection.LocalPort == 5190, hostedEditor =>
+app.MapWhen(ctx => ctx.Connection.LocalPort == editorOrigin.Port, hostedEditor =>
 {
     hostedEditor.Use(async (ctx, next) =>
     {
         ctx.Response.Headers.ContentSecurityPolicy = $"default-src 'self' data: blob:; script-src 'self' 'unsafe-eval' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors {site}; form-action 'none'; base-uri 'self'; object-src 'none'";
         ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
         await next();
+    });
+    hostedEditor.Use(async (ctx, next) =>
+    {
+        if (ctx.Request.Path == "/workbench-origin.js")
+        {
+            ctx.Response.ContentType = "text/javascript; charset=utf-8";
+            await ctx.Response.WriteAsync($"export const siteOrigin = {JsonSerializer.Serialize(site)};");
+        }
+        else await next();
     });
     hostedEditor.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(adapter) });
     hostedEditor.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(vendor) });
@@ -92,6 +129,8 @@ app.UseStaticFiles();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapGet("/", () => Results.File(Path.Combine(app.Environment.WebRootPath, "app-shell.html"), "text/html; charset=utf-8"));
+app.MapGet("/editor-origin.js", () =>
+    Results.Text($"export const editorOrigin = {JsonSerializer.Serialize(editor)};", "text/javascript; charset=utf-8"));
 var api = app.MapGroup("/api").AddEndpointFilter(async (ctx, next) =>
 {
     if (!HttpMethods.IsGet(ctx.HttpContext.Request.Method))
@@ -100,8 +139,35 @@ var api = app.MapGroup("/api").AddEndpointFilter(async (ctx, next) =>
         if (!await antiforgery.IsRequestValidAsync(ctx.HttpContext))
             return Results.Json(new { message = "页面验证已失效，请刷新后再试。" }, statusCode: 400);
     }
-    return await next(ctx);
+    var result = await next(ctx);
+    if (!HttpMethods.IsGet(ctx.HttpContext.Request.Method) && ctx.HttpContext.User.Identity?.Name is { } actor &&
+        ctx.HttpContext.GetEndpoint() is RouteEndpoint route &&
+        result is IStatusCodeHttpResult { StatusCode: >= 200 and < 300 } status)
+    {
+        var request = ctx.HttpContext.Request;
+        var db = ctx.HttpContext.RequestServices.GetRequiredService<FlowDb>();
+        var target = ctx.HttpContext.Items["AuditTarget"]?.ToString()
+            ?? request.RouteValues["id"]?.ToString() ?? request.RouteValues["role"]?.ToString()
+            ?? route.RoutePattern.RawText ?? "/api";
+        db.AuditEntries.Add(new AuditEntry
+        {
+            Actor = actor, Action = $"{request.Method} {route.RoutePattern.RawText}",
+            Target = target, Status = status.StatusCode!.Value
+        });
+        await db.SaveChangesAsync(CancellationToken.None);
+    }
+    return result;
 });
 AccountEndpoints.Map(api);
 DiagramEndpoints.Map(app, api);
+AdminEndpoints.Map(api);
+FolderEndpoints.Map(api);
 await app.RunAsync();
+
+static Uri Origin(string value)
+{
+    if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
+        uri.AbsolutePath != "/" || uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.UserInfo.Length != 0)
+        throw new InvalidOperationException("Hosting origins must be HTTP(S) addresses with no path.");
+    return uri;
+}

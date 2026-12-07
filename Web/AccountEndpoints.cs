@@ -14,11 +14,12 @@ public static class AccountEndpoints
 {
     public static void Map(RouteGroupBuilder api)
     {
-        api.MapGet("/session", (HttpContext ctx, IAntiforgery tokens) => Results.Ok(new
+        api.MapGet("/session", async (HttpContext ctx, IAntiforgery tokens, Permissions permissions, CancellationToken ct) => Results.Ok(new
         {
             csrf = tokens.GetAndStoreTokens(ctx).RequestToken,
             user = ctx.User.Identity?.Name,
-            role = ctx.User.FindFirstValue(ClaimTypes.Role)
+            role = ctx.User.FindFirstValue(ClaimTypes.Role),
+            permissions = await permissions.For(ctx.User.FindFirstValue(ClaimTypes.Role), ct)
         }));
 
         api.MapPost("/login", async (Login input, HttpContext ctx, FlowDb db, IPasswordHasher<Account> passwords, CancellationToken ct) =>
@@ -28,7 +29,8 @@ public static class AccountEndpoints
                 return Error("请输入有效的用户名和密码。", 400);
 
             var account = await db.Accounts.SingleOrDefaultAsync(a => a.NormalizedName == name.ToUpperInvariant(), ct);
-            if (account is null || passwords.VerifyHashedPassword(account, account.PasswordHash, input.Password) == PasswordVerificationResult.Failed)
+            if (account is null || account.Disabled ||
+                passwords.VerifyHashedPassword(account, account.PasswordHash, input.Password) == PasswordVerificationResult.Failed)
                 return Error("用户名或密码不正确。", 401);
 
             var current = ctx.User.FindFirstValue("session");
@@ -40,10 +42,12 @@ public static class AccountEndpoints
                 ExpiresAt = DateTimeOffset.UtcNow.AddHours(12)
             };
             db.Sessions.Add(session);
+            db.AuditEntries.Add(new AuditEntry { Actor = account.Name, Action = "登录", Target = account.Id.ToString(), Status = 204 });
             await db.SaveChangesAsync(ct);
             var identity = new ClaimsIdentity([
                 new Claim(ClaimTypes.NameIdentifier, account.Id.ToString()), new Claim(ClaimTypes.Name, account.Name),
-                new Claim(ClaimTypes.Role, account.Role), new Claim("session", session.TokenHash)
+                new Claim(ClaimTypes.Role, account.Role), new Claim("session", session.TokenHash),
+                new Claim("credential", account.CredentialVersion.ToString())
             ], CookieAuthenticationDefaults.AuthenticationScheme);
             await ctx.SignInAsync(new ClaimsPrincipal(identity), new AuthenticationProperties { ExpiresUtc = session.ExpiresAt });
             return Results.NoContent();
@@ -57,22 +61,45 @@ public static class AccountEndpoints
             return Results.NoContent();
         }).RequireAuthorization();
 
+        api.MapPost("/password", async (PasswordChange input, HttpContext ctx, FlowDb db,
+            IPasswordHasher<Account> passwords, CancellationToken ct) =>
+        {
+            if (input.Current is not { Length: > 0 and <= 128 } || !ValidPassword(input.Password))
+                return Error("请输入当前密码，新密码须为 10 至 128 个字符。");
+            var user = await db.Accounts.FindAsync([UserId(ctx.User)], ct);
+            if (user is null || passwords.VerifyHashedPassword(user, user.PasswordHash, input.Current) == PasswordVerificationResult.Failed)
+                return Error("当前密码不正确。");
+            var changed = await ChangePassword(db, passwords, user, input.Password!, ct);
+            if (!changed) return Error("账号凭据已更新，请重新登录。", 409);
+            await ctx.SignOutAsync();
+            return Results.NoContent();
+        }).RequireAuthorization();
+
         var accounts = api.MapGroup("/admin/users").RequireAuthorization("admin.user_manage");
-        accounts.MapGet("", async (FlowDb db, CancellationToken ct) => Results.Ok(await db.Accounts
-            .OrderBy(a => a.NormalizedName).Select(a => new { a.Name, a.Role }).Take(200).ToListAsync(ct)));
-        accounts.MapPost("", async (Login input, FlowDb db, IPasswordHasher<Account> passwords, CancellationToken ct) =>
+        accounts.MapGet("", async (string? q, int? page, FlowDb db, CancellationToken ct) =>
+        {
+            var query = db.Accounts.AsNoTracking();
+            if (!string.IsNullOrWhiteSpace(q)) query = query.Where(a => a.NormalizedName.Contains(q.Trim().ToUpper()));
+            var total = await query.CountAsync(ct);
+            var current = Page(page, total);
+            var items = await query.OrderBy(a => a.NormalizedName).Skip((current - 1) * 20).Take(20)
+                .Select(a => new { a.Id, a.Name, a.Role, a.Disabled }).ToListAsync(ct);
+            return Results.Ok(new { items, total, page = current });
+        });
+        accounts.MapPost("", async (Login input, HttpContext ctx, FlowDb db, IPasswordHasher<Account> passwords, CancellationToken ct) =>
         {
             var name = input.Name?.Trim();
-            if (string.IsNullOrEmpty(name) || name.Length > 40 || input.Password is not { Length: >= 10 and <= 128 })
+            if (string.IsNullOrEmpty(name) || name.Length > 40 || !ValidPassword(input.Password))
                 return Error("用户名须为 1 至 40 个字符，密码须为 10 至 128 个字符。", 400);
             var user = new Account { Name = name, NormalizedName = name.ToUpperInvariant() };
             if (await db.Accounts.AnyAsync(a => a.NormalizedName == user.NormalizedName, ct))
                 return Error("该用户名已存在。", 409);
-            user.PasswordHash = passwords.HashPassword(user, input.Password);
+            user.PasswordHash = passwords.HashPassword(user, input.Password!);
             db.Accounts.Add(user);
             try { await db.SaveChangesAsync(ct); }
             catch (DbUpdateException e) when (e.InnerException is Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 })
             { return Error("该用户名已存在。", 409); }
+            ctx.Items["AuditTarget"] = user.Id;
             return Results.NoContent();
         });
     }
@@ -91,5 +118,21 @@ public static class AccountEndpoints
 
     public static Guid UserId(ClaimsPrincipal user) => Guid.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!);
     public static IResult Error(string message, int status = 400) => Results.Json(new { message }, statusCode: status);
+    public static bool ValidPassword(string? value) => value is { Length: >= 10 and <= 128 };
+    public static int Page(int? page, int total) => Math.Clamp(page ?? 1, 1, Math.Max(1, (total + 19) / 20));
+    public static bool UniqueViolation(DbUpdateException error) =>
+        error.InnerException is Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 };
+
+    public static async Task<bool> ChangePassword(FlowDb db, IPasswordHasher<Account> passwords, Account user,
+        string password, CancellationToken ct)
+    {
+        var hash = passwords.HashPassword(user, password);
+        var next = Guid.NewGuid();
+        return await db.Accounts.Where(a => a.Id == user.Id && a.CredentialVersion == user.CredentialVersion)
+            .ExecuteUpdateAsync(set => set.SetProperty(a => a.PasswordHash, hash)
+                .SetProperty(a => a.CredentialVersion, next), ct) == 1;
+    }
+
     private sealed record Login(string? Name, string? Password);
+    private sealed record PasswordChange(string? Current, string? Password);
 }

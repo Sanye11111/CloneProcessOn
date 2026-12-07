@@ -14,29 +14,36 @@ public sealed class DiagramService(FlowDb db)
     public IQueryable<Diagram> Owned(Guid user) => db.Diagrams.Where(d => d.OwnerId == user);
     public IQueryable<Diagram> Active(Guid user) => Owned(user).Where(d => d.DeletedAt == null);
 
-    public async Task<Diagram> Create(Guid user, string title, byte[]? xml, CancellationToken ct)
+    public IQueryable<Diagram> Accessible(Guid user, bool own, bool shared, bool edit) =>
+        db.Diagrams.Where(d => d.DeletedAt == null && (own && d.OwnerId == user ||
+            shared && d.Collaborators.Any(c => c.AccountId == user && (!edit || c.CanEdit))));
+
+    public async Task<Diagram?> Create(Guid user, string title, byte[]? xml, CancellationToken ct, Guid? folderId = null)
     {
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        if (!await FolderIsOwned(user, folderId, ct)) return null;
         var now = DateTimeOffset.UtcNow;
         var content = xml ?? Blank;
         var diagram = new Diagram
         {
-            OwnerId = user, CreatorId = user, Title = title, Version = 1,
+            OwnerId = user, CreatorId = user, Title = title, Version = 1, FolderId = folderId,
             Size = content.Length, CreatedAt = now, UpdatedAt = now
         };
         diagram.Versions.Add(new DiagramVersion { Number = 1, Xml = content, CreatedAt = now });
         db.Diagrams.Add(diagram);
         await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return diagram;
     }
 
-    public async Task<long?> Save(Guid user, Guid id, long expected, byte[] xml, CancellationToken ct)
+    public async Task<long?> Save(IQueryable<Diagram> editable, Guid id, long expected, byte[] xml, CancellationToken ct)
     {
         if (expected is < 1 or long.MaxValue) return null;
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var now = DateTimeOffset.UtcNow;
         var next = expected + 1;
-        var changed = await Active(user).Where(d => d.Id == id && d.Version == expected)
+        var changed = await editable.Where(d => d.Id == id && d.Version == expected)
             .ExecuteUpdateAsync(set => set.SetProperty(d => d.Version, next)
                 .SetProperty(d => d.Size, xml.Length).SetProperty(d => d.UpdatedAt, now), ct);
         if (changed == 0) return null;
@@ -48,11 +55,28 @@ public sealed class DiagramService(FlowDb db)
         return next;
     }
 
-    public Task<byte[]?> Read(Guid user, Guid id, long? number, CancellationToken ct) =>
-        (from d in Active(user)
+    public async Task<byte[]?> Read(IQueryable<Diagram> readable, Guid id, long? number, CancellationToken ct) =>
+        (await ReadSnapshot(readable, id, number, ct))?.Xml;
+
+    public Task<Snapshot?> ReadSnapshot(IQueryable<Diagram> readable, Guid id, long? number, CancellationToken ct) =>
+        (from d in readable
          join v in db.Versions on d.Id equals v.DiagramId
          where d.Id == id && v.Number == (number ?? d.Version)
-         select v.Xml).SingleOrDefaultAsync(ct);
+         select new Snapshot(d.Title, v.Number, v.Xml)).SingleOrDefaultAsync(ct);
+
+    public async Task<bool> Move(Guid user, Guid id, Guid? folderId, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        if (!await FolderIsOwned(user, folderId, ct)) return false;
+        var changed = await Active(user).Where(d => d.Id == id)
+            .ExecuteUpdateAsync(set => set.SetProperty(d => d.FolderId, folderId)
+                .SetProperty(d => d.UpdatedAt, DateTimeOffset.UtcNow), ct);
+        await tx.CommitAsync(ct);
+        return changed == 1;
+    }
+
+    private async Task<bool> FolderIsOwned(Guid user, Guid? folder, CancellationToken ct) =>
+        folder is null || await db.Folders.AnyAsync(f => f.Id == folder && f.OwnerId == user, ct);
 
     public async Task<string?> Share(Guid user, Guid id, DateTimeOffset? expires, CancellationToken ct)
     {
@@ -124,6 +148,41 @@ public sealed class DiagramService(FlowDb db)
         return counted == 1 ? data : null;
     }
 
+    public async Task<AccessChange> ChangeAccess(Guid owner, Guid id, string name, bool? edit, bool transfer, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var diagram = Active(owner).Where(d => d.Id == id);
+        var locked = await diagram.ExecuteUpdateAsync(set => set.SetProperty(d => d.UpdatedAt, d => d.UpdatedAt), ct);
+        if (locked == 0) return AccessChange.Missing;
+
+        var normalized = name.ToUpperInvariant();
+        var account = await db.Accounts.SingleOrDefaultAsync(a => a.NormalizedName == normalized, ct);
+        if (account is null || account.Id == owner || ((edit.HasValue || transfer) &&
+            (account.Disabled || account.Role != Roles.User))) return AccessChange.InvalidUser;
+
+        var existing = await db.Collaborators.FindAsync([id, account.Id], ct);
+        if (transfer)
+        {
+            if (existing is not null) db.Collaborators.Remove(existing);
+            db.Collaborators.Add(new Collaborator { DiagramId = id, AccountId = owner, CanEdit = true });
+            await diagram.ExecuteUpdateAsync(set => set.SetProperty(d => d.OwnerId, account.Id)
+                .SetProperty(d => d.FolderId, (Guid?)null).SetProperty(d => d.UpdatedAt, DateTimeOffset.UtcNow), ct);
+            await RevokeByDiagram(id, ct);
+        }
+        else if (!edit.HasValue)
+        {
+            if (existing is not null) db.Collaborators.Remove(existing);
+        }
+        else if (existing is null)
+            db.Collaborators.Add(new Collaborator { DiagramId = id, AccountId = account.Id, CanEdit = edit.Value });
+        else
+            existing.CanEdit = edit.Value;
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return AccessChange.Success;
+    }
+
     private Task<int> RevokeByDiagram(Guid id, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
@@ -135,4 +194,6 @@ public sealed class DiagramService(FlowDb db)
     public static string Hash(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
     public static bool TokenShape(string token) => token.Length == 64 && token.All(char.IsAsciiHexDigit);
     public sealed record SharedContent(string Title, byte[] Xml);
+    public sealed record Snapshot(string Title, long Number, byte[] Xml);
+    public enum AccessChange { Success, Missing, InvalidUser }
 }

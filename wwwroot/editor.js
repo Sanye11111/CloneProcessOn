@@ -1,4 +1,5 @@
-export const editorOrigin = 'http://127.0.0.1:5190';
+import { editorOrigin } from '/editor-origin.js';
+export { editorOrigin };
 
 export function decodeXml(bytes) {
     const data = new Uint8Array(bytes);

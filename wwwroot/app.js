@@ -53,6 +53,8 @@ async function data(path, options) { return (await request(path, options)).json(
 const stamp = value => value ? time.format(new Date(value)) : '—';
 const formatSize = value => value < 1024 ? `${value} B` : `${(value / 1024).toFixed(1)} KB`;
 const titleInput = value => node('input', { name: 'title', required: true, maxLength: 100, value });
+const has = permission => session.permissions.includes(permission);
+const ordinary = () => session.role === 'User';
 
 function openDialog(title, ...children) {
     modal.replaceChildren(node('h2', { textContent: title }), ...children);
@@ -105,77 +107,179 @@ function picker(label, options) {
     return control;
 }
 
+function pagination(result, load) {
+    const prev = button('上一页', () => load(result.page - 1));
+    const next = button('下一页', () => load(result.page + 1));
+    const pages = Math.max(1, Math.ceil(result.total / 20));
+    prev.disabled = result.page <= 1;
+    next.disabled = result.page >= pages;
+    return node('div', { className: 'row pagination' },
+        node('span', { className: 'muted', textContent: `共 ${result.total} 条 · 第 ${result.page} / ${pages} 页` }),
+        node('div', { className: 'row' }, prev, next));
+}
+
+function dateInput(label) {
+    const input = node('input', { type: 'date' });
+    input.setAttribute('aria-label', label);
+    return input;
+}
+
+function dates(params, from, to) {
+    if (from.value) params.set('from', new Date(from.value + 'T00:00:00').toISOString());
+    if (to.value) {
+        const end = new Date(to.value + 'T00:00:00');
+        end.setDate(end.getDate() + 1);
+        params.set('to', end.toISOString());
+    }
+}
+
 function renderList(kind) {
     const signal = page(kind);
     const metadata = kind === 'metadata';
     const trash = kind === 'trash';
+    const shared = kind === 'shared';
+    const global = kind === 'search';
+    const organizing = !metadata && !trash && !shared && ordinary();
     const query = node('input', { type: 'search', placeholder: '按标题搜索', maxLength: 100 });
     query.setAttribute('aria-label', '按标题搜索');
     const order = picker('排序', [['updated', '最近更新'], ['title', '按标题']]);
+    const folderFilter = picker('所属文件夹', [['', '全部文件夹'], ['root', '根目录']]);
+    const from = dateInput('创建起始日期');
+    const to = dateInput('创建结束日期');
     const toolbar = node('form', { className: 'row toolbar' }, query,
-        node('button', { type: 'submit', textContent: '搜索' }), ...(metadata ? [] : [order]));
+        ...(organizing ? [folderFilter] : []),
+        ...(!metadata && !trash ? [node('label', { className: 'row' }, '创建日期', from), to] : []),
+        ...(metadata ? [] : [order]), node('button', { type: 'submit', textContent: '搜索' }));
     const content = node('div', {}, node('p', { className: 'empty', textContent: '正在加载…' }));
     const actions = [];
-    if (!metadata && !trash) {
-        if (session.role === 'User') actions.push(button('导入 .drawio', importDiagram));
+    if (!metadata && !trash && !shared && !global && has('diagram.create')) {
+        if (ordinary()) actions.push(button('导入 .drawio', importDiagram));
         actions.push(button('新建流程图', createDiagram, 'primary'));
     }
-    main.replaceChildren(heading(metadata ? '全站图文档' : trash ? '回收站' : '我的图', ...actions),
+    main.replaceChildren(heading(metadata ? '全站图文档' : trash ? '回收站' : shared ? '与我共享' : global ? '全局搜索' : '我的图', ...actions),
         node('section', { className: 'panel' }, toolbar, content));
     let revision = 0;
 
     async function load(current = 1) {
         const requestNumber = ++revision;
         try {
-            const params = new URLSearchParams({ q: query.value.trim(), page: current, sort: order.value, trash });
+            const params = new URLSearchParams({ q: query.value.trim(), page: current, sort: order.value, trash,
+                scope: shared ? 'shared' : global ? 'all' : 'own' });
+            if (folderFilter.value === 'root') params.set('root', 'true');
+            else if (folderFilter.value) params.set('folder', folderFilter.value);
+            dates(params, from, to);
             const result = await data(`${metadata ? '/admin/metadata' : '/diagrams'}?${params}`, { signal });
             if (requestNumber !== revision || signal.aborted) return;
             const rows = result.items.map(item => {
                 if (metadata) return [item.title, item.creator, formatSize(item.size), stamp(item.createdAt), stamp(item.updatedAt)];
                 const rowActions = [];
-                if (trash && session.role === 'User') rowActions.push(button('还原', async () => {
+                if (trash && has('diagram.restore')) rowActions.push(button('还原', async () => {
                     await request(`/diagrams/${item.id}/restore`, { method: 'POST' });
                     notify('流程图已还原。');
                     await load(result.page);
                 }));
+                if (trash && has('diagram.restore') && has('diagram.delete_own')) {
+                    rowActions.push(button('彻底删除', () => deletePermanently(item, () => load(result.page)), 'danger'));
+                }
                 if (!trash) {
-                    rowActions.push(button('打开', () => openEditor(item.id)));
-                    if (session.role === 'User') rowActions.push(button('重命名', () => renameDiagram(item, () => load(result.page))));
-                    rowActions.push(button('移入回收站', async () => {
+                    if (!item.owner || item.canEdit) rowActions.push(button(item.canEdit ? '打开' : '查看', () => openEditor(item.id, kind)));
+                    if (item.owner && ordinary() && item.canEdit) rowActions.push(
+                        button('重命名', () => renameDiagram(item, () => load(result.page))),
+                        button('移动', () => moveDiagram(item, () => load(result.page))));
+                    if (item.owner && has('diagram.delete_own')) rowActions.push(button('移入回收站', async () => {
                         if (!confirm(`将“${item.title}”移入回收站？`)) return;
                         await request(`/diagrams/${item.id}`, { method: 'DELETE' });
                         notify('已移入回收站。');
                         await load(result.page);
                     }, 'danger'));
                 }
-                return [item.title, stamp(trash ? item.deletedAt : item.updatedAt), `v${item.version}`,
+                return [item.title, ...(organizing ? [item.owner ? item.folderName ?? '根目录' : '与我共享'] : []),
+                    stamp(trash ? item.deletedAt : item.updatedAt), `v${item.version}`,
                     node('div', { className: 'actions' }, ...rowActions)];
             });
-            const prev = button('上一页', () => load(result.page - 1));
-            const next = button('下一页', () => load(result.page + 1));
-            const pages = Math.max(1, Math.ceil(result.total / 20));
-            prev.disabled = result.page <= 1;
-            next.disabled = result.page >= pages;
-            const empty = query.value ? '找不到匹配的流程图。' : trash ? '回收站为空。' : metadata ? '暂无图文档。' : '暂无流程图，点击“新建流程图”开始。';
+            const empty = query.value || from.value || to.value || folderFilter.value ? '找不到匹配的流程图。'
+                : trash ? '回收站为空。' : metadata ? '暂无图文档。' : shared ? '暂无共享给你的流程图。'
+                    : global ? '暂无可访问的流程图。'
+                    : has('diagram.create') ? '暂无流程图，点击“新建流程图”开始。' : '暂无流程图。';
             content.replaceChildren(table(metadata ? ['标题', '创建者', '大小', '创建时间', '更新时间']
-                : ['标题', trash ? '删除时间' : '更新时间', '版本', '操作'], rows, empty),
-            node('div', { className: 'row pagination' }, node('span', { className: 'muted', textContent: `共 ${result.total} 条 · 第 ${result.page} / ${pages} 页` }),
-                node('div', { className: 'row' }, prev, next)));
+                : ['标题', ...(organizing ? ['文件夹'] : []), trash ? '删除时间' : '更新时间', '版本', '操作'], rows, empty),
+                pagination(result, load));
         } catch (error) {
             if (!signal.aborted && requestNumber === revision) content.replaceChildren(node('p', { className: 'empty error', textContent: error.message }));
         }
     }
     toolbar.addEventListener('submit', event => { event.preventDefault(); void load(); });
     order.addEventListener('change', () => void load());
+    folderFilter.addEventListener('change', () => void load());
+    if (organizing) data('/folders', { signal }).then(folders => {
+        folderFilter.append(...folders.map(f => node('option', { value: f.id, textContent: f.name })));
+    }).catch(error => { if (!signal.aborted) notify(error.message); });
     void load();
 }
 
-function createDiagram() {
-    formDialog('新建流程图', [node('label', {}, '流程图标题', titleInput(''))], '创建并编辑', async form => {
-        const item = await data('/diagrams', { method: 'POST', json: { title: form.get('title') } });
+async function folderPicker(selectedId = '') {
+    const folders = await data('/folders');
+    const field = picker('归属文件夹', [['', '根目录'], ...folders.map(f => [f.id, f.name])]);
+    field.name = 'folderId';
+    field.value = selectedId;
+    return node('label', {}, '归属文件夹', field);
+}
+
+async function createDiagram() {
+    const fields = [node('label', {}, '流程图标题', titleInput(''))];
+    if (ordinary()) fields.push(await folderPicker());
+    formDialog('新建流程图', fields, '创建并编辑', async form => {
+        const item = await data('/diagrams', { method: 'POST', json: { title: form.get('title'), folderId: form.get('folderId') || null } });
         modal.close();
         await openEditor(item.id);
     });
+}
+
+async function moveDiagram(item, refresh) {
+    formDialog('移动流程图', [await folderPicker(item.folderId ?? '')], '移动', async form => {
+        await request(`/diagrams/${item.id}/folder`, { method: 'PUT', json: { folderId: form.get('folderId') || null } });
+        modal.close();
+        await refresh();
+    });
+}
+
+function deletePermanently(item, refresh) {
+    openDialog('彻底删除流程图', node('p', { textContent: `“${item.title}”及其全部版本将永久删除，无法恢复。` }),
+        node('div', { className: 'row buttons' }, button('取消', () => modal.close()), button('继续', () => {
+            formDialog('确认永久删除', [node('label', {}, '输入流程图标题以确认', titleInput(''))], '彻底删除', async form => {
+                if (form.get('title') !== item.title) throw new Error('输入的标题与流程图标题不一致。');
+                await request(`/diagrams/${item.id}/permanent?confirmed=true`, { method: 'DELETE' });
+                modal.close();
+                await refresh();
+                notify('流程图已彻底删除。');
+            });
+        }, 'danger')));
+}
+
+async function foldersPage() {
+    const signal = page('folders');
+    async function edit(folder) {
+        const field = node('input', { name: 'name', required: true, maxLength: 100, value: folder?.name ?? '' });
+        formDialog(folder ? '重命名文件夹' : '新建文件夹', [node('label', {}, '文件夹名称', field)], '保存', async form => {
+            await request(folder ? `/folders/${folder.id}` : '/folders',
+                { method: folder ? 'PUT' : 'POST', json: Object.fromEntries(form) });
+            modal.close();
+            await foldersPage();
+        });
+    }
+    const panel = node('div', { className: 'panel' }, node('p', { className: 'empty', textContent: '正在加载…' }));
+    main.replaceChildren(heading('文件夹', button('新建文件夹', () => edit(), 'primary')), panel);
+    try {
+        const items = await data('/folders', { signal });
+        if (!signal.aborted) panel.replaceChildren(table(['名称', '操作'], items.map(f => [f.name,
+            node('div', { className: 'actions' }, button('重命名', () => edit(f)), button('删除', async () => {
+                if (!confirm(`删除“${f.name}”？其中的流程图将移到根目录。`)) return;
+                await request(`/folders/${f.id}`, { method: 'DELETE' });
+                await foldersPage();
+            }, 'danger'))]), '暂无文件夹。'));
+    } catch (error) {
+        if (!signal.aborted) panel.replaceChildren(node('p', { className: 'empty error', textContent: error.message }));
+    }
 }
 
 function importDiagram() {
@@ -195,38 +299,165 @@ function renameDiagram(item, refresh) {
     });
 }
 
-async function accountsPage() {
-    const signal = page('accounts');
+function searchPage(kind, title, action, fields, endpoint, query, headers, render, empty, dateRange) {
+    const signal = page(kind);
+    const panel = node('div', {}, node('p', { className: 'empty', textContent: '正在加载…' }));
+    const toolbar = node('form', { className: 'row toolbar' }, ...fields,
+        node('button', { type: 'submit', textContent: '搜索' }));
+    main.replaceChildren(heading(title, ...(action ? [action] : [])), node('section', { className: 'panel' }, toolbar, panel));
+    let revision = 0;
+    async function load(current = 1) {
+        const seq = ++revision;
+        try {
+            const params = new URLSearchParams({ page: current, ...query() });
+            if (dateRange) dates(params, ...dateRange);
+            const result = await data(`${endpoint}?${params}`, { signal });
+            if (!signal.aborted && seq === revision) panel.replaceChildren(
+                table(headers, result.items.map(item => render(item, () => load(result.page))), empty),
+                pagination(result, load));
+        } catch (error) {
+            if (!signal.aborted && seq === revision) panel.replaceChildren(node('p', { className: 'empty error', textContent: error.message }));
+        }
+    }
+    toolbar.addEventListener('submit', event => { event.preventDefault(); void load(); });
+    void load();
+}
+
+function passwordInput(name = 'password', current = false) {
+    return node('input', { name, required: true, type: 'password', minLength: current ? 1 : 10,
+        maxLength: 128, autocomplete: current ? 'current-password' : 'new-password' });
+}
+
+function accountsPage() {
     const create = button('新增用户', () => {
         const name = node('input', { name: 'name', required: true, maxLength: 40 });
-        const password = node('input', { name: 'password', required: true, type: 'password', minLength: 10, maxLength: 128, autocomplete: 'new-password' });
-        formDialog('新增用户', [node('label', {}, '用户名', name), node('label', {}, '初始密码（至少 10 字符）', password)], '创建账号', async form => {
+        formDialog('新增用户', [node('label', {}, '用户名', name),
+            node('label', {}, '初始密码（至少 10 字符）', passwordInput())], '创建账号', async form => {
             await request('/admin/users', { method: 'POST', json: Object.fromEntries(form) });
             modal.close();
             await accountsPage();
         });
     }, 'primary');
+    const q = node('input', { type: 'search', placeholder: '搜索用户名', maxLength: 40 });
+    q.setAttribute('aria-label', '搜索用户名');
+    searchPage('accounts', '用户管理', create, [q], '/admin/users', () => ({ q: q.value.trim() }),
+        ['用户名', '角色', '状态', '操作'], (u, refresh) => {
+            const controls = [];
+            if (u.name !== session.user) controls.push(button('账号设置', () => {
+                const role = picker('角色', [['User', '注册用户'], ['Admin', '系统管理员']]);
+                role.name = 'role';
+                role.value = u.role;
+                const disabled = node('input', { type: 'checkbox', name: 'disabled', checked: u.disabled });
+                formDialog(`账号设置 · ${u.name}`, [node('label', {}, '角色', role),
+                    node('label', { className: 'row' }, disabled, '停用账号')], '保存', async form => {
+                    await request(`/admin/users/${u.id}/state`, { method: 'PUT',
+                        json: { role: form.get('role'), disabled: form.has('disabled') } });
+                    modal.close();
+                    await refresh();
+                });
+            }), button('重置密码', () => {
+                formDialog(`重置密码 · ${u.name}`, [node('label', {}, '新密码（至少 10 字符）', passwordInput())],
+                    '重置并退出原会话', async form => {
+                        await request(`/admin/users/${u.id}/reset-password`, { method: 'POST', json: Object.fromEntries(form) });
+                        modal.close();
+                        notify('密码已重置。');
+                    });
+            }));
+            return [u.name, u.role === 'Admin' ? '系统管理员' : '注册用户', u.disabled ? '已停用' : '启用',
+                node('div', { className: 'actions' }, ...controls)];
+        }, '没有匹配的用户。');
+}
+
+const roleLabels = { Guest: '访客', User: '注册用户', Admin: '系统管理员' };
+const permissionLabels = {
+    'diagram.view_shared': '通过链接浏览', 'diagram.create': '新建流程图', 'diagram.edit_own': '编辑自有图',
+    'diagram.delete_own': '删除自有图', 'diagram.share': '管理分享与协作者', 'diagram.transfer': '转交所有权',
+    'diagram.restore': '还原流程图', 'diagram.edit_shared': '编辑他人共享的图', 'admin.user_manage': '管理用户与角色',
+    'admin.metadata_view': '查看全站图文档信息', 'admin.log_view': '查看操作日志'
+};
+const auditLabels = {
+    'POST /api/login': '登录', 'POST /api/logout': '退出登录', 'POST /api/password': '修改密码',
+    'POST /api/admin/users': '新增用户', 'PUT /api/admin/users/{id:guid}/state': '修改账号状态或角色',
+    'POST /api/admin/users/{id:guid}/reset-password': '重置密码', 'PUT /api/admin/roles/{role}': '变更角色权限',
+    'POST /api/folders': '新建文件夹', 'PUT /api/folders/{id:guid}': '重命名文件夹',
+    'DELETE /api/folders/{id:guid}': '删除文件夹', 'POST /api/diagrams': '新建流程图',
+    'POST /api/diagrams/import': '导入流程图', 'PUT /api/diagrams/{id:guid}/content': '保存流程图',
+    'PUT /api/diagrams/{id:guid}/title': '重命名流程图', 'PUT /api/diagrams/{id:guid}/folder': '移动流程图',
+    'POST /api/diagrams/{id:guid}/copy': '另存流程图副本', 'DELETE /api/diagrams/{id:guid}': '移入回收站',
+    'POST /api/diagrams/{id:guid}/restore': '还原流程图', 'DELETE /api/diagrams/{id:guid}/permanent': '彻底删除流程图',
+    'POST /api/diagrams/{id:guid}/versions/{number:long}/rollback': '回滚流程图版本',
+    'POST /api/diagrams/{id:guid}/share': '生成分享链接', 'DELETE /api/diagrams/{id:guid}/share': '撤销分享链接',
+    'PUT /api/diagrams/{id:guid}/collaborators': '设置协作者', 'DELETE /api/diagrams/{id:guid}/collaborators': '移除协作者',
+    'POST /api/diagrams/{id:guid}/transfer': '转交所有权'
+};
+
+async function rolesPage() {
+    const signal = page('roles');
     const panel = node('div', { className: 'panel' }, node('p', { className: 'empty', textContent: '正在加载…' }));
-    main.replaceChildren(heading('用户管理', create), panel);
+    main.replaceChildren(heading('角色与权限'), panel);
     try {
-        const users = await data('/admin/users', { signal });
-        if (!signal.aborted) panel.replaceChildren(table(['用户名', '角色'], users.map(u => [u.name, u.role === 'Admin' ? '系统管理员' : '注册用户']), '暂无用户。'));
+        const roles = await data('/admin/roles', { signal });
+        if (signal.aborted) return;
+        const matrix = Object.entries(permissionLabels).map(([code, label]) => [label, ...roles.map(role => {
+            if (!role.allowed.includes(code)) return '—';
+            const check = node('input', { type: 'checkbox', checked: role.enabled.includes(code),
+                disabled: code === 'admin.user_manage' });
+            check.setAttribute('aria-label', `${roleLabels[role.role]} ${label}`);
+            check.dataset.role = role.role;
+            check.value = code;
+            return check;
+        })]);
+        const actions = roles.map(role => button(`保存${roleLabels[role.role]}权限`, async () => {
+            const enabled = Array.from(panel.querySelectorAll('input:checked'))
+                .filter(field => field.dataset.role === role.role).map(field => field.value);
+            await request(`/admin/roles/${role.role}`, { method: 'PUT', json: { enabled } });
+            session = await data('/session');
+            fillNavigation();
+            notify('权限已保存。');
+        }, 'primary'));
+        panel.replaceChildren(table(['权限', ...roles.map(r => roleLabels[r.role])], matrix, '暂无角色。'),
+            node('div', { className: 'row pagination' }, ...actions));
     } catch (error) {
         if (!signal.aborted) panel.replaceChildren(node('p', { className: 'empty error', textContent: error.message }));
     }
 }
 
-async function openEditor(id) {
-    const signal = page('diagrams');
+function logsPage() {
+    const actor = node('input', { type: 'search', placeholder: '操作人' });
+    const target = node('input', { type: 'search', placeholder: '对象' });
+    actor.setAttribute('aria-label', '操作人');
+    target.setAttribute('aria-label', '对象');
+    const from = dateInput('起始日期');
+    const to = dateInput('结束日期');
+    searchPage('logs', '操作日志', null, [actor, target, from, to], '/admin/logs',
+        () => ({ actor: actor.value.trim(), target: target.value.trim() }), ['操作人', '操作', '对象', '时间', '结果'],
+        row => [row.actor, auditLabels[row.action] ?? (row.action === '登录' ? row.action : '更新记录'),
+            row.target.startsWith('/') ? '—' : row.target, stamp(row.occurredAt), row.status < 300 ? '成功' : '失败'],
+        '暂无匹配的操作记录。', [from, to]);
+}
+
+async function openEditor(id, back = 'diagrams') {
+    const signal = page(back);
     const path = `/diagrams/${id}`;
     main.replaceChildren(node('p', { className: 'empty', textContent: '正在加载流程图…' }));
     try {
         const item = await data(path, { signal });
         let version = item.version;
-        const ordinaryUser = session.role === 'User';
-        const content = number => request(`${path}/content${number ? `?number=${number}` : ''}`, { signal });
-        let xml = decodeXml(await (await content(ordinaryUser ? version : null)).arrayBuffer());
+        const ordinaryUser = ordinary();
+        const content = async () => {
+            const response = await request(`${path}/content`, { signal });
+            version = Number(response.headers.get('X-Diagram-Version'));
+            return decodeXml(await response.arrayBuffer());
+        };
+        let xml = await content();
         if (signal.aborted) return;
+        if (!item.canEdit) {
+            const stage = node('div', { className: 'panel editor-frame' });
+            main.replaceChildren(heading(item.title, button('返回列表', () => renderList(back)),
+                node('span', { className: 'muted', textContent: '只读' })), stage);
+            preview(stage, xml);
+            return;
+        }
         let busy = false;
         let ready = false;
         let modified = false;
@@ -241,9 +472,7 @@ async function openEditor(id) {
             send({ action: 'export', format, spin: '正在导出…' });
         });
         const reload = async () => {
-            const latest = await data(path, { signal });
-            version = latest.version;
-            xml = decodeXml(await (await content(ordinaryUser ? version : null)).arrayBuffer());
+            xml = await content();
             send({ action: 'load', xml, title: item.title, autosave: 1 });
             modified = false;
             status.textContent = `已加载 v${version}`;
@@ -308,18 +537,25 @@ async function openEditor(id) {
         cleanupEditor = () => window.removeEventListener('message', receive);
         frame.src = `${editorOrigin}/index.html?embed=1&proto=json&configure=1&lang=zh&offline=1&stealth=1&noFileMenu=1&noExitBtn=1&noSaveBtn=1&ui=min&dark=0`;
         const goBack = button('返回列表', () => {
-            if (!modified || confirm('未保存的修改将丢失。返回列表？')) renderList('diagrams');
+            if (!modified || confirm('未保存的修改将丢失。返回列表？')) renderList(back);
         });
         const actions = [goBack, status];
-        if (ordinaryUser) actions.push(button('版本', () => showHistory(path, () => version, modified && !busy, reload)),
-            button('分享', () => showShare(path)), node('a', { className: 'button', href: `${path.replace(/^/, '/api')}/content?download=true`, textContent: '下载 .drawio' }),
-            exportButton('png'), exportButton('svg'));
+        if (ordinaryUser) {
+            actions.push(button('版本', () => showHistory(path, () => version, modified && !busy, reload)),
+                node('a', { className: 'button', href: `/api${path}/content?download=true`, textContent: '下载 .drawio' }),
+                exportButton('png'), exportButton('svg'));
+            if (has('diagram.create')) actions.push(button('另存副本', () => copyDiagram(path, item)));
+            if (item.owner && has('diagram.share')) actions.push(button('分享', () => showShare(path)));
+            if (item.owner && has('diagram.transfer')) actions.push(button('转交所有权', () => {
+                if (!modified || confirm('转交前仍有未保存的修改。放弃本次修改并继续？')) transferDiagram(path);
+            }));
+        }
         actions.push(saveButton);
         const header = heading(item.title, ...actions);
         header.classList.add('editor-top');
         main.replaceChildren(header, node('div', { className: 'panel editor-frame' }, frame));
     } catch (error) {
-        if (!signal.aborted) main.replaceChildren(heading('无法打开流程图', button('返回列表', () => renderList('diagrams'))),
+        if (!signal.aborted) main.replaceChildren(heading('无法打开流程图', button('返回列表', () => renderList(back))),
             node('p', { className: 'error', textContent: error.message }));
     }
 }
@@ -348,6 +584,52 @@ async function showHistory(path, version, dirty, reload) {
         node('div', { className: 'row buttons' }, button('关闭', () => modal.close())));
 }
 
+async function copyDiagram(path, item) {
+    const suggested = `副本 - ${item.title}`.slice(0, 100);
+    formDialog('另存副本', [node('label', {}, '副本标题', titleInput(suggested)), await folderPicker()],
+        '复制已保存版本', async form => {
+            const copy = await data(`${path}/copy`, { method: 'POST',
+                json: { title: form.get('title'), folderId: form.get('folderId') || null } });
+            modal.close();
+            notify(`已存到我的图“${copy.title}”。`);
+        });
+}
+
+function transferDiagram(path) {
+    const name = node('input', { name: 'name', required: true, maxLength: 40 });
+    formDialog('转交所有权', [node('p', { textContent: '转交后，你将成为编辑协作者。流程图将移到新所有者的根目录，旧分享链接会撤销。' }),
+        node('label', {}, '新所有者用户名', name)], '确认转交', async form => {
+        await request(`${path}/transfer`, { method: 'POST', json: { name: form.get('name') } });
+        modal.close();
+        await openEditor(path.split('/').at(-1), 'shared');
+        notify('所有权已转交。');
+    });
+}
+
+async function showCollaborators(path) {
+    const endpoint = `${path}/collaborators`;
+    const collaborators = await data(endpoint);
+    const change = (current = '', editable = false) => {
+        const name = node('input', { name: 'name', required: true, maxLength: 40, value: current, readOnly: Boolean(current) });
+        const permission = picker('访问权限', [['view', '查看'], ['edit', '编辑']]);
+        permission.name = 'permission';
+        permission.value = editable ? 'edit' : 'view';
+        formDialog(current ? '调整协作者权限' : '添加协作者',
+            [node('label', {}, '用户名', name), node('label', {}, '访问权限', permission)], '保存', async form => {
+                await request(endpoint, { method: 'PUT', json: { name: form.get('name'), canEdit: form.get('permission') === 'edit' } });
+                await showCollaborators(path);
+            });
+    };
+    const rows = collaborators.map(c => [c.name, c.canEdit ? '编辑' : '查看', node('div', { className: 'actions' },
+        button('改权限', () => change(c.name, c.canEdit)), button('移除', async () => {
+            if (!confirm(`移除协作者“${c.name}”？`)) return;
+            await request(`${endpoint}?name=${encodeURIComponent(c.name)}`, { method: 'DELETE' });
+            await showCollaborators(path);
+        }, 'danger'))]);
+    openDialog('协作者', table(['用户名', '权限', '操作'], rows, '暂无协作者。'),
+        node('div', { className: 'row buttons' }, button('返回分享', () => showShare(path)), button('添加协作者', () => change(), 'primary')));
+}
+
 async function showShare(path, newLink) {
     const status = await data(`${path}/share`);
     const expires = picker('有效期', [['24', '24 小时'], ['1', '1 小时'], ['168', '7 天'], ['', '长期有效']]);
@@ -370,7 +652,23 @@ async function showShare(path, newLink) {
             notify('链接已复制。');
         }));
     } else if (status.status === 'active') details.push(node('p', { className: 'muted', textContent: '完整地址仅在生成时显示。如需新的地址，请更换链接。' }));
-    openDialog('只读分享', ...details, node('div', { className: 'row buttons' }, ...actions, button('关闭', () => modal.close())));
+    openDialog('分享', ...details, node('div', { className: 'row buttons' }, ...actions,
+        button('协作者', () => showCollaborators(path)), button('关闭', () => modal.close())));
+}
+
+function fillNavigation() {
+    const links = [['diagrams', '我的图', () => renderList('diagrams')], ['trash', '回收站', () => renderList('trash')]];
+    if (ordinary()) links.splice(1, 0, ['folders', '文件夹', foldersPage], ['shared', '与我共享', () => renderList('shared')],
+        ['search', '全局搜索', () => renderList('search')]);
+    if (has('admin.metadata_view')) links.push(['metadata', '全站图文档', () => renderList('metadata')]);
+    if (has('admin.user_manage')) links.push(['accounts', '用户管理', accountsPage], ['roles', '角色与权限', rolesPage]);
+    if (has('admin.log_view')) links.push(['logs', '操作日志', logsPage]);
+    $('#navigation').replaceChildren(...links.map(([kind, label, action]) => {
+        const control = button(label, action);
+        control.dataset.page = kind;
+        if (kind === selected) control.setAttribute('aria-current', 'page');
+        return control;
+    }));
 }
 
 async function start() {
@@ -380,14 +678,8 @@ async function start() {
     $('#login').hidden = Boolean(session.user);
     if (!session.user) return;
     $('#account').textContent = session.user;
-    const links = [['diagrams', '我的图', () => renderList('diagrams')], ['trash', '回收站', () => renderList('trash')]];
-    if (session.role === 'Admin') links.push(['metadata', '全站图文档', () => renderList('metadata')], ['accounts', '用户管理', accountsPage]);
-    $('#navigation').replaceChildren(...links.map(([kind, label, action]) => {
-        const control = button(label, action);
-        control.dataset.page = kind;
-        return control;
-    }));
-    renderList(selected);
+    fillNavigation();
+    renderList('diagrams');
 }
 
 $('#login-form').addEventListener('submit', async event => {
@@ -411,4 +703,14 @@ $('#logout').addEventListener('click', async () => {
         await start();
     } catch (error) { notify(error.message); }
 });
+$('#change-password').addEventListener('click', () => formDialog('修改密码', [
+    node('label', {}, '当前密码', passwordInput('current', true)),
+    node('label', {}, '新密码（至少 10 字符）', passwordInput())
+], '保存并重新登录', async form => {
+    await request('/password', { method: 'POST', json: Object.fromEntries(form) });
+    modal.close();
+    page('diagrams');
+    await start();
+    notify('密码已修改，请重新登录。');
+}));
 start().catch(() => { $('#startup').textContent = '暂时无法打开工作台，请刷新后再试。'; });

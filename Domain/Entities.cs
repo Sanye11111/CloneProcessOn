@@ -2,6 +2,7 @@ namespace CloneProcessOn.Domain;
 
 public static class Roles
 {
+    public const string Guest = "Guest";
     public const string User = "User";
     public const string Admin = "Admin";
 }
@@ -13,6 +14,8 @@ public sealed class Account
     public required string NormalizedName { get; set; }
     public string PasswordHash { get; set; } = "";
     public string Role { get; set; } = Roles.User;
+    public bool Disabled { get; set; }
+    public Guid CredentialVersion { get; set; }
 }
 
 public sealed class Session
@@ -29,6 +32,8 @@ public sealed class Diagram
     public Guid OwnerId { get; set; }
     public Guid CreatorId { get; set; }
     public Account Creator { get; set; } = null!;
+    public Guid? FolderId { get; set; }
+    public Folder? Folder { get; set; }
     public required string Title { get; set; }
     public long Version { get; set; }
     public int Size { get; set; }
@@ -37,6 +42,38 @@ public sealed class Diagram
     public DateTimeOffset? DeletedAt { get; set; }
     public List<DiagramVersion> Versions { get; } = [];
     public ShareLink? Share { get; set; }
+    public List<Collaborator> Collaborators { get; } = [];
+}
+
+public sealed class Folder
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid OwnerId { get; set; }
+    public required string Name { get; set; }
+}
+
+public sealed class Collaborator
+{
+    public Guid DiagramId { get; set; }
+    public Guid AccountId { get; set; }
+    public Account Account { get; set; } = null!;
+    public bool CanEdit { get; set; }
+}
+
+public sealed class DisabledPermission
+{
+    public required string Role { get; set; }
+    public required string Permission { get; set; }
+}
+
+public sealed class AuditEntry
+{
+    public long Id { get; set; }
+    public string Actor { get; set; } = "";
+    public required string Action { get; set; }
+    public required string Target { get; set; }
+    public DateTimeOffset OccurredAt { get; set; } = DateTimeOffset.UtcNow;
+    public int Status { get; set; }
 }
 
 public sealed class DiagramVersion

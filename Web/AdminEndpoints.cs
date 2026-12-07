@@ -1,0 +1,89 @@
+using CloneProcessOn.Application;
+using CloneProcessOn.Domain;
+using CloneProcessOn.Infrastructure;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using static CloneProcessOn.Web.AccountEndpoints;
+
+namespace CloneProcessOn.Web;
+
+public static class AdminEndpoints
+{
+    public static void Map(RouteGroupBuilder api)
+    {
+        var users = api.MapGroup("/admin/users/{id:guid}").RequireAuthorization("admin.user_manage");
+        users.MapPut("/state", async (Guid id, AccountState input, HttpContext ctx, FlowDb db, CancellationToken ct) =>
+        {
+            if (input.Role is not (Roles.User or Roles.Admin)) return Error("请选择已有角色。");
+            if (id == UserId(ctx.User)) return Error("不能停用当前账号或更改自己的角色。");
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await db.Database.ExecuteSqlRawAsync("""
+                DECLARE @lock int;
+                EXEC @lock = sp_getapplock @Resource = 'CloneProcessOn.AccountState',
+                    @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 15000;
+                IF @lock < 0 THROW 51000, 'Unable to lock account state.', 1;
+                """, ct);
+            var actor = UserId(ctx.User);
+            if (!await db.Accounts.AnyAsync(a => a.Id == actor && a.Role == Roles.Admin && !a.Disabled, ct))
+                return Results.Forbid();
+            var credential = Guid.NewGuid();
+            var updated = await db.Accounts.Where(a => a.Id == id && (a.Role != input.Role || a.Disabled != input.Disabled))
+                .ExecuteUpdateAsync(set => set.SetProperty(a => a.Role, input.Role!)
+                    .SetProperty(a => a.Disabled, input.Disabled).SetProperty(a => a.CredentialVersion, credential), ct);
+            var exists = updated > 0 || await db.Accounts.AnyAsync(a => a.Id == id, ct);
+            await tx.CommitAsync(ct);
+            return exists ? Results.NoContent() : Error("用户不存在。", 404);
+        });
+        users.MapPost("/reset-password", async (Guid id, PasswordInput input, IPasswordHasher<Account> passwords,
+            FlowDb db, CancellationToken ct) =>
+        {
+            if (!ValidPassword(input.Password)) return Error("新密码须为 10 至 128 个字符。");
+            var account = await db.Accounts.FindAsync([id], ct);
+            if (account is null) return Error("用户不存在。", 404);
+            return await ChangePassword(db, passwords, account, input.Password!, ct)
+                ? Results.NoContent() : Error("账号已被更新，请刷新后重试。", 409);
+        });
+
+        var roles = api.MapGroup("/admin/roles").RequireAuthorization("admin.user_manage");
+        roles.MapGet("", async (Permissions permissions, CancellationToken ct) =>
+        {
+            var rows = new List<object>();
+            foreach (var (role, allowed) in Permissions.Matrix)
+                rows.Add(new { role, allowed, enabled = await permissions.For(role, ct) });
+            return Results.Ok(rows);
+        });
+        roles.MapPut("/{role}", async (string role, RoleInput input, FlowDb db, CancellationToken ct) =>
+        {
+            if (!Permissions.Matrix.TryGetValue(role, out var allowed) || input.Enabled is null ||
+                input.Enabled.Except(allowed).Any()) return Error("请选择该角色允许的权限。");
+            if (role == Roles.Admin && !input.Enabled.Contains("admin.user_manage"))
+                return Error("管理员须保留用户管理权限。");
+            await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+            await db.DisabledPermissions.Where(p => p.Role == role).ExecuteDeleteAsync(ct);
+            db.DisabledPermissions.AddRange(allowed.Except(input.Enabled)
+                .Select(p => new DisabledPermission { Role = role, Permission = p }));
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            return Results.NoContent();
+        });
+
+        api.MapGet("/admin/logs", async (string? actor, string? target, DateTimeOffset? from, DateTimeOffset? to,
+            int? page, FlowDb db, CancellationToken ct) =>
+        {
+            if (from > to) return Error("起始时间须早于结束时间。");
+            var query = db.AuditEntries.AsNoTracking();
+            if (!string.IsNullOrWhiteSpace(actor)) query = query.Where(a => a.Actor.Contains(actor.Trim()));
+            if (!string.IsNullOrWhiteSpace(target)) query = query.Where(a => a.Target.Contains(target.Trim()));
+            if (from.HasValue) query = query.Where(a => a.OccurredAt >= from);
+            if (to.HasValue) query = query.Where(a => a.OccurredAt < to);
+            var total = await query.CountAsync(ct);
+            var current = Page(page, total);
+            var items = await query.OrderByDescending(a => a.Id).Skip((current - 1) * 20).Take(20).ToListAsync(ct);
+            return Results.Ok(new { items, total, page = current });
+        }).RequireAuthorization("admin.log_view");
+    }
+
+    private sealed record AccountState(string? Role, bool Disabled);
+    private sealed record PasswordInput(string? Password);
+    private sealed record RoleInput(string[]? Enabled);
+}

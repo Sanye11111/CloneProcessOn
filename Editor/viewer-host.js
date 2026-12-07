@@ -1,5 +1,7 @@
+import { siteOrigin } from '/workbench-origin.js';
+
 window.addEventListener('message', event => {
-    if (event.origin !== 'http://localhost:5189' || event.source !== parent ||
+    if (event.origin !== siteOrigin || event.source !== parent ||
         event.data?.action !== 'preview' || typeof event.data.xml !== 'string') return;
     const stage = document.querySelector('#stage');
     const graph = document.createElement('div');

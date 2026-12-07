@@ -43,6 +43,7 @@ button:not(:disabled):hover, .button:hover { border-color: #9eb4a7; background: 
 .toolbar, .pagination { padding: 14px 16px; }
 .toolbar { border-bottom: 1px solid var(--line); }
 .toolbar input { width: min(230px, 100%); }
+.toolbar input[type=date] { width: 140px; }
 .pagination { border-top: 1px solid var(--line); justify-content: space-between; }
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
