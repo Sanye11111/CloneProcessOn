@@ -34,6 +34,8 @@ public static class DatabaseUpgrade
                     REFERENCES dbo.Folders(Id) ON DELETE SET NULL;
                 EXEC ('CREATE INDEX IX_Diagrams_FolderId ON dbo.Diagrams(FolderId)');
             END;
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('dbo.Diagrams') AND name = 'IX_Diagrams_DeletedAt')
+                CREATE INDEX IX_Diagrams_DeletedAt ON dbo.Diagrams(DeletedAt) WHERE DeletedAt IS NOT NULL;
             IF OBJECT_ID('dbo.Collaborators', 'U') IS NULL
             BEGIN
                 CREATE TABLE dbo.Collaborators (

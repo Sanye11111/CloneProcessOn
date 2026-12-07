@@ -2,13 +2,16 @@ import { decodeXml, editorOrigin, preview } from './editor.js';
 
 const $ = selector => document.querySelector(selector);
 const main = $('#main');
+const shell = $('#shell');
 const modal = $('#modal');
 const time = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 let session;
 let selected = 'diagrams';
 let cleanupEditor;
+let confirmNavigation;
 let navigation;
 let toastTimer;
+let fileView = 'list';
 
 function node(tag, options = {}, ...children) {
     const item = Object.assign(document.createElement(tag), options);
@@ -24,6 +27,33 @@ function button(text, action, className = '') {
     return item;
 }
 
+function icon(name) {
+    const mark = node('span', { className: `icon icon-${name}` });
+    mark.setAttribute('aria-hidden', 'true');
+    return mark;
+}
+
+function menu(label, items, compact = false) {
+    const summary = node('summary', { className: compact ? 'icon-button' : 'button' },
+        compact ? icon('more') : label, ...(compact ? [] : [node('span', { className: 'caret' })]));
+    if (compact) summary.setAttribute('aria-label', label);
+    return node('details', { className: 'menu' }, summary, node('div', { className: 'menu-items' }, ...items));
+}
+
+document.addEventListener('click', event => {
+    for (const opened of document.querySelectorAll('.menu[open]')) {
+        if (!opened.contains(event.target) || event.target.closest('.menu-items :is(a, button)')) opened.open = false;
+    }
+});
+document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    const opened = document.activeElement?.closest('.menu[open]');
+    if (opened) {
+        opened.open = false;
+        opened.querySelector('summary').focus();
+    }
+});
+
 function notify(message) {
     const toast = $('#toast');
     toast.textContent = message;
@@ -37,9 +67,15 @@ async function request(path, options = {}) {
     const headers = {};
     if (method !== 'GET') headers['X-CSRF-Token'] = session.csrf;
     if (json !== undefined) headers['Content-Type'] = 'application/json';
-    const response = await fetch(`/api${path}`, {
-        method, headers, body: json === undefined ? body : JSON.stringify(json), signal, cache: 'no-store'
-    });
+    let response;
+    try {
+        response = await fetch(`/api${path}`, {
+            method, headers, body: json === undefined ? body : JSON.stringify(json), signal, cache: 'no-store'
+        });
+    } catch (error) {
+        if (error.name === 'AbortError') throw error;
+        throw new Error('暂时无法连接工作台，请稍后重试。');
+    }
     if (!response.ok) {
         const info = await response.json().catch(() => ({}));
         const message = info.message ?? ({ 401: '登录已失效，请刷新页面。', 403: '当前账号没有此操作权限。' }[response.status]
@@ -66,8 +102,22 @@ function formDialog(title, fields, submitText, submit) {
     const confirm = node('button', { className: 'primary', type: 'submit', textContent: submitText });
     const form = node('form', {}, ...fields, error, node('div', { className: 'row buttons' },
         button('取消', () => modal.close()), confirm));
+    form.noValidate = true;
+    const invalid = field => field.validity.valueMissing ? '请填写所有必填项。'
+        : field.validity.tooShort ? `请至少输入 ${field.minLength} 个字符。` : '请检查输入内容。';
+    form.addEventListener('input', event => {
+        const field = event.target;
+        error.textContent = field.validity && !field.validity.valid ? invalid(field) : '';
+    });
     form.addEventListener('submit', async event => {
         event.preventDefault();
+        if (confirm.disabled) return;
+        const invalidField = [...form.elements].find(field => field.willValidate && !field.validity.valid);
+        if (invalidField) {
+            error.textContent = invalid(invalidField);
+            invalidField.focus();
+            return;
+        }
         confirm.disabled = true;
         error.textContent = '';
         try { await submit(new FormData(form)); }
@@ -92,6 +142,8 @@ function page(kind) {
     navigation?.abort();
     cleanupEditor?.();
     cleanupEditor = undefined;
+    confirmNavigation = undefined;
+    shell.classList.remove('editing');
     navigation = new AbortController();
     selected = kind;
     for (const control of $('#navigation').children) {
@@ -133,6 +185,18 @@ function dates(params, from, to) {
     }
 }
 
+function fileCard(item, heading, actions, trash) {
+    const cover = node('span', { className: 'file-cover' },
+        node('span', { className: 'flow-thumbnail' }, node('i'), node('i'), node('i')));
+    cover.setAttribute('aria-hidden', 'true');
+    if (!trash && heading instanceof HTMLButtonElement) heading.prepend(cover);
+    return node('article', { className: 'file-card' },
+        ...((trash || !(heading instanceof HTMLButtonElement)) ? [cover] : []),
+        node('div', { className: 'file-card-info' }, heading,
+            node('span', { className: 'muted', textContent: stamp(trash ? item.deletedAt : item.updatedAt) })),
+        ...(actions ? [actions] : []));
+}
+
 function renderList(kind) {
     const signal = page(kind);
     const metadata = kind === 'metadata';
@@ -146,31 +210,48 @@ function renderList(kind) {
     const folderFilter = picker('所属文件夹', [['', '全部文件夹'], ['root', '根目录']]);
     const from = dateInput('创建起始日期');
     const to = dateInput('创建结束日期');
-    const toolbar = node('form', { className: 'row toolbar' }, query,
+    const dateRange = node('div', { className: 'date-range' }, '创建日期', from, node('span', { textContent: '至' }), to);
+    const dateFilter = node('details', { className: 'menu date-filter' },
+        node('summary', { className: 'button' }, '创建日期', node('span', { className: 'caret' })),
+        node('div', { className: 'menu-items' }, dateRange));
+    const viewButtons = ['list', 'grid'].map((view, index) => {
+        const label = index ? '卡片视图' : '列表视图';
+        const toggle = button('', () => { fileView = view; paint(); }, 'icon-button');
+        toggle.append(icon(view));
+        toggle.title = label;
+        toggle.setAttribute('aria-label', label);
+        toggle.dataset.view = view;
+        return toggle;
+    });
+    const viewSwitch = node('div', { className: 'view-switch' }, ...viewButtons);
+    viewSwitch.setAttribute('aria-label', '文件视图');
+    viewSwitch.setAttribute('role', 'group');
+    const toolbar = node('form', { className: 'row toolbar' },
+        node('div', { className: 'search-field' }, icon('search'), query),
         ...(organizing ? [folderFilter] : []),
-        ...(!metadata && !trash ? [node('label', { className: 'row' }, '创建日期', from), to] : []),
-        ...(metadata ? [] : [order]), node('button', { type: 'submit', textContent: '搜索' }));
+        ...(!metadata && !trash ? [global ? dateRange : dateFilter] : []),
+        node('button', { type: 'submit', textContent: '搜索' }),
+        ...(metadata ? [] : [node('div', { className: 'row view-tools' }, order, viewSwitch)]));
     const content = node('div', {}, node('p', { className: 'empty', textContent: '正在加载…' }));
     const actions = [];
     if (!metadata && !trash && !shared && !global && has('diagram.create')) {
-        if (ordinary()) actions.push(button('导入 .drawio', importDiagram));
-        actions.push(button('新建流程图', createDiagram, 'primary'));
+        if (ordinary()) {
+            const importButton = button('导入 .drawio', importDiagram);
+            importButton.prepend(icon('import'));
+            actions.push(importButton);
+        }
     }
     main.replaceChildren(heading(metadata ? '全站图文档' : trash ? '回收站' : shared ? '与我共享' : global ? '全局搜索' : '我的图', ...actions),
         node('section', { className: 'panel' }, toolbar, content));
     let revision = 0;
+    let loaded;
 
-    async function load(current = 1) {
-        const requestNumber = ++revision;
-        try {
-            const params = new URLSearchParams({ q: query.value.trim(), page: current, sort: order.value, trash,
-                scope: shared ? 'shared' : global ? 'all' : 'own' });
-            if (folderFilter.value === 'root') params.set('root', 'true');
-            else if (folderFilter.value) params.set('folder', folderFilter.value);
-            dates(params, from, to);
-            const result = await data(`${metadata ? '/admin/metadata' : '/diagrams'}?${params}`, { signal });
-            if (requestNumber !== revision || signal.aborted) return;
-            const rows = result.items.map(item => {
+    function paint() {
+        for (const toggle of viewButtons) toggle.setAttribute('aria-pressed', String(toggle.dataset.view === fileView));
+        if (!loaded || signal.aborted) return;
+        const { result, filtered } = loaded;
+        const grid = !metadata && fileView === 'grid';
+        const entries = result.items.map(item => {
                 if (metadata) return [item.title, item.creator, formatSize(item.size), stamp(item.createdAt), stamp(item.updatedAt)];
                 const rowActions = [];
                 if (trash && has('diagram.restore')) rowActions.push(button('还原', async () => {
@@ -182,7 +263,6 @@ function renderList(kind) {
                     rowActions.push(button('彻底删除', () => deletePermanently(item, () => load(result.page)), 'danger'));
                 }
                 if (!trash) {
-                    if (!item.owner || item.canEdit) rowActions.push(button(item.canEdit ? '打开' : '查看', () => openEditor(item.id, kind)));
                     if (item.owner && ordinary() && item.canEdit) rowActions.push(
                         button('重命名', () => renameDiagram(item, () => load(result.page))),
                         button('移动', () => moveDiagram(item, () => load(result.page))));
@@ -193,17 +273,39 @@ function renderList(kind) {
                         await load(result.page);
                     }, 'danger'));
                 }
-                return [item.title, ...(organizing ? [item.owner ? item.folderName ?? '根目录' : '与我共享'] : []),
-                    stamp(trash ? item.deletedAt : item.updatedAt), `v${item.version}`,
-                    node('div', { className: 'actions' }, ...rowActions)];
-            });
-            const empty = query.value || from.value || to.value || folderFilter.value ? '找不到匹配的流程图。'
+                const title = !trash && (!item.owner || item.canEdit)
+                    ? button(item.title, () => openEditor(item.id, kind), 'file-name')
+                    : node('span', { className: 'file-name', textContent: item.title });
+                title.title = item.title;
+                const context = rowActions.length ? menu(`${item.title}的更多操作`, rowActions, true) : null;
+                if (grid) return fileCard(item, title, context, trash);
+                title.prepend(icon('file'));
+                return [title, ...(organizing ? [item.owner ? item.folderName ?? '根目录' : '与我共享'] : []),
+                    stamp(trash ? item.deletedAt : item.updatedAt), `v${item.version}`, context ?? '—'];
+        });
+        const empty = filtered ? '找不到匹配的流程图。'
                 : trash ? '回收站为空。' : metadata ? '暂无图文档。' : shared ? '暂无共享给你的流程图。'
                     : global ? '暂无可访问的流程图。'
                     : has('diagram.create') ? '暂无流程图，点击“新建流程图”开始。' : '暂无流程图。';
-            content.replaceChildren(table(metadata ? ['标题', '创建者', '大小', '创建时间', '更新时间']
-                : ['标题', ...(organizing ? ['文件夹'] : []), trash ? '删除时间' : '更新时间', '版本', '操作'], rows, empty),
-                pagination(result, load));
+        const list = grid && entries.length ? node('div', { className: 'file-grid' }, ...entries)
+            : table(metadata ? ['标题', '创建者', '大小', '创建时间', '更新时间']
+                : ['标题', ...(organizing ? ['文件夹'] : []), trash ? '删除时间' : '更新时间', '版本', '操作'], entries, empty);
+        list.classList.add('diagram-results');
+        content.replaceChildren(list, pagination(result, load));
+    }
+
+    async function load(current = 1) {
+        const requestNumber = ++revision;
+        try {
+            const params = new URLSearchParams({ q: query.value.trim(), page: current, sort: order.value, trash,
+                scope: shared ? 'shared' : global ? 'all' : 'own' });
+            if (folderFilter.value === 'root') params.set('root', 'true');
+            else if (folderFilter.value) params.set('folder', folderFilter.value);
+            dates(params, from, to);
+            const result = await data(`${metadata ? '/admin/metadata' : '/diagrams'}?${params}`, { signal });
+            if (requestNumber !== revision || signal.aborted) return;
+            loaded = { result, filtered: Boolean(params.get('q') || params.has('from') || params.has('to') || params.has('root') || params.has('folder')) };
+            paint();
         } catch (error) {
             if (!signal.aborted && requestNumber === revision) content.replaceChildren(node('p', { className: 'empty error', textContent: error.message }));
         }
@@ -214,6 +316,7 @@ function renderList(kind) {
     if (organizing) data('/folders', { signal }).then(folders => {
         folderFilter.append(...folders.map(f => node('option', { value: f.id, textContent: f.name })));
     }).catch(error => { if (!signal.aborted) notify(error.message); });
+    paint();
     void load();
 }
 
@@ -438,6 +541,7 @@ function logsPage() {
 
 async function openEditor(id, back = 'diagrams') {
     const signal = page(back);
+    shell.classList.add('editing');
     const path = `/diagrams/${id}`;
     main.replaceChildren(node('p', { className: 'empty', textContent: '正在加载流程图…' }));
     try {
@@ -447,38 +551,56 @@ async function openEditor(id, back = 'diagrams') {
         const content = async () => {
             const response = await request(`${path}/content`, { signal });
             version = Number(response.headers.get('X-Diagram-Version'));
-            return decodeXml(await response.arrayBuffer());
+            const text = decodeXml(await response.arrayBuffer());
+            if (new DOMParser().parseFromString(text, 'application/xml').querySelector('parsererror'))
+                throw new Error('图文件已保存，但其内容无法打开。请检查原始文件。');
+            return text;
         };
         let xml = await content();
         if (signal.aborted) return;
         if (!item.canEdit) {
             const stage = node('div', { className: 'panel editor-frame' });
-            main.replaceChildren(heading(item.title, button('返回列表', () => renderList(back)),
-                node('span', { className: 'muted', textContent: '只读' })), stage);
+            main.replaceChildren(editorHeading(item.title, button('返回列表', () => renderList(back), 'back-button'),
+                node('span', { className: 'readonly', textContent: '只读' })), stage);
             preview(stage, xml);
             return;
         }
         let busy = false;
         let ready = false;
         let modified = false;
+        let revision = 0;
+        confirmNavigation = () => !modified || confirm('未保存的修改将丢失。确定离开？');
+        const beforeUnload = event => {
+            if (modified) { event.preventDefault(); event.returnValue = ''; }
+        };
+        window.addEventListener('beforeunload', beforeUnload);
         const status = node('span', { className: 'muted', textContent: '编辑器正在启动…', role: 'status' });
         const frame = node('iframe', { title: 'draw.io 流程图编辑器' });
         frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
         const send = message => frame.contentWindow.postMessage(JSON.stringify(message), editorOrigin);
-        const saveButton = button('保存', () => send({ action: 'invokeAction', actionName: 'save' }), 'primary');
+        const canShare = ordinaryUser && item.owner && has('diagram.share');
+        const saveButton = button('保存', () => send({ action: 'invokeAction', actionName: 'save' }), canShare ? '' : 'primary');
         saveButton.disabled = true;
+        let loadTimer;
+        function loadCanvas() {
+            ready = false;
+            saveButton.disabled = true;
+            status.textContent = '正在加载画布…';
+            clearTimeout(loadTimer);
+            loadTimer = setTimeout(() => { status.textContent = '画布加载失败，请返回列表后重试。'; }, 15000);
+            send({ action: 'load', xml, title: item.title, autosave: 1 });
+        }
         const exportButton = format => button(`导出 ${format.toUpperCase()}`, () => {
             if (!ready) return notify('请等待编辑器加载完成。');
             send({ action: 'export', format, spin: '正在导出…' });
         });
         const reload = async () => {
             xml = await content();
-            send({ action: 'load', xml, title: item.title, autosave: 1 });
+            loadCanvas();
             modified = false;
-            status.textContent = `已加载 v${version}`;
         };
 
-        async function save(pending, expected = version) {
+        async function save(pending, expected = version, pendingRevision = revision) {
             if (busy) return;
             busy = true;
             saveButton.disabled = true;
@@ -486,9 +608,9 @@ async function openEditor(id, back = 'diagrams') {
             try {
                 const result = await data(`${path}/content?version=${expected}`, { method: 'PUT', body: new TextEncoder().encode(pending) });
                 version = result.version;
-                modified = false;
-                status.textContent = `已保存 v${version}`;
-                send({ action: 'status', message: '', modified: false });
+                modified = pendingRevision !== revision;
+                status.textContent = modified ? `已保存 v${version}，仍有修改` : `已保存 v${version}`;
+                send({ action: 'status', message: '', modified });
                 notify('流程图已保存。');
             } catch (error) {
                 modified = true;
@@ -497,7 +619,7 @@ async function openEditor(id, back = 'diagrams') {
                 openDialog('发现新的版本', node('p', { textContent: `当前已保存至 v${error.info.version}。可以放弃本次修改并重新加载，也可以使用当前画布覆盖。` }),
                     node('div', { className: 'row buttons' }, button('继续编辑', () => modal.close()),
                         button('放弃并重新加载', async () => { await reload(); modal.close(); }),
-                        button('确认覆盖', async () => { modal.close(); await save(pending, error.info.version); }, 'primary')));
+                        button('确认覆盖', async () => { modal.close(); await save(pending, error.info.version, pendingRevision); }, 'primary')));
             } finally { busy = false; saveButton.disabled = false; }
         }
 
@@ -507,17 +629,24 @@ async function openEditor(id, back = 'diagrams') {
             try { message = JSON.parse(event.data); } catch { return; }
             if (!message) return;
             if (message.event === 'configure') {
-                send({ action: 'configure', config: { defaultFonts: ['Arial', 'Microsoft YaHei', 'Georgia'],
-                    hideMenuItems: ['new', 'open', 'saveAs', 'publish', 'plugins', 'help', 'about', 'support', 'embed', 'configuration'] } });
+                send({ action: 'configure', config: { sidebarWidth: 216, defaultFonts: ['Arial', 'Microsoft YaHei', 'Georgia'],
+                    hideMenus: ['file', 'extras', 'help'],
+                    hideMenuItems: ['file', 'new', 'open', 'openRecent', 'saveAs', 'saveAndExit', 'publish', 'plugins', 'help',
+                        'about', 'support', 'embed', 'configuration', 'extras', 'export', 'simpleExport', 'share',
+                        'newLibrary', 'openLibraryFrom', 'comments', 'generate', 'fromText', 'plantUml', 'formatSql',
+                        'csv', 'mermaid', 'insertTemplate', 'insertLink', 'editLink', 'openLink', 'insertImage'] } });
             } else if (message.event === 'init') {
-                ready = true;
-                saveButton.disabled = false;
-                status.textContent = `已加载 v${version}`;
-                send({ action: 'load', xml, title: item.title, autosave: 1 });
+                loadCanvas();
+            } else if (message.event === 'load') {
+                clearTimeout(loadTimer);
+                ready = !message.error;
+                saveButton.disabled = !ready;
+                status.textContent = ready ? `已加载 v${version}` : '画布加载失败，请检查原始图文件。';
             } else if (message.event === 'autosave') {
+                revision++;
                 modified = true;
                 if (!busy) status.textContent = '有未保存的修改';
-            } else if (message.event === 'save' && typeof message.xml === 'string') {
+            } else if (ready && message.event === 'save' && typeof message.xml === 'string') {
                 void save(message.xml);
             } else if (message.event === 'export') {
                 send({ action: 'spinner', show: false });
@@ -534,30 +663,45 @@ async function openEditor(id, back = 'diagrams') {
             }
         }
         window.addEventListener('message', receive);
-        cleanupEditor = () => window.removeEventListener('message', receive);
-        frame.src = `${editorOrigin}/index.html?embed=1&proto=json&configure=1&lang=zh&offline=1&stealth=1&noFileMenu=1&noExitBtn=1&noSaveBtn=1&ui=min&dark=0`;
+        cleanupEditor = () => {
+            clearTimeout(loadTimer);
+            window.removeEventListener('message', receive);
+            window.removeEventListener('beforeunload', beforeUnload);
+        };
+        frame.src = `${editorOrigin}/index.html?embed=1&proto=json&configure=1&lang=zh&offline=1&stealth=1&noFileMenu=1&noExitBtn=1&noSaveBtn=1&saveAndExit=0&ui=kennedy&dark=0`;
+        loadTimer = setTimeout(() => { status.textContent = '编辑器启动超时，请返回列表后重试。'; }, 15000);
         const goBack = button('返回列表', () => {
             if (!modified || confirm('未保存的修改将丢失。返回列表？')) renderList(back);
-        });
-        const actions = [goBack, status];
+        }, 'back-button');
+        const actions = [];
         if (ordinaryUser) {
             actions.push(button('版本', () => showHistory(path, () => version, modified && !busy, reload)),
-                node('a', { className: 'button', href: `/api${path}/content?download=true`, textContent: '下载 .drawio' }),
-                exportButton('png'), exportButton('svg'));
-            if (has('diagram.create')) actions.push(button('另存副本', () => copyDiagram(path, item)));
-            if (item.owner && has('diagram.share')) actions.push(button('分享', () => showShare(path)));
-            if (item.owner && has('diagram.transfer')) actions.push(button('转交所有权', () => {
+                menu('导出', [exportButton('png'), exportButton('svg'),
+                    node('a', { href: `/api${path}/content?download=true`, textContent: '下载 .drawio' })]));
+            const more = [];
+            if (has('diagram.create')) more.push(button('另存副本', () => copyDiagram(path, item)));
+            if (item.owner && has('diagram.transfer')) more.push(button('转交所有权', () => {
                 if (!modified || confirm('转交前仍有未保存的修改。放弃本次修改并继续？')) transferDiagram(path);
             }));
+            if (more.length) actions.push(menu('更多文档操作', more, true));
         }
         actions.push(saveButton);
-        const header = heading(item.title, ...actions);
-        header.classList.add('editor-top');
-        main.replaceChildren(header, node('div', { className: 'panel editor-frame' }, frame));
+        if (canShare) actions.push(button('分享', () => showShare(path), 'primary'));
+        main.replaceChildren(editorHeading(item.title, goBack, status, ...actions),
+            node('div', { className: 'panel editor-frame' }, frame));
     } catch (error) {
-        if (!signal.aborted) main.replaceChildren(heading('无法打开流程图', button('返回列表', () => renderList(back))),
+        if (!signal.aborted) main.replaceChildren(editorHeading('无法打开流程图', button('返回列表', () => renderList(back), 'back-button')),
             node('p', { className: 'error', textContent: error.message }));
     }
+}
+
+function editorHeading(title, back, status, ...actions) {
+    back.prepend(icon('back'));
+    const name = node('h1', { textContent: title, title });
+    return node('header', { className: 'editor-top' },
+        node('div', { className: 'editor-document' }, back, node('div', { className: 'editor-name' },
+            name, ...(status ? [status] : []))),
+        node('div', { className: 'row editor-actions' }, ...actions));
 }
 
 async function showHistory(path, version, dirty, reload) {
@@ -632,10 +776,18 @@ async function showCollaborators(path) {
 
 async function showShare(path, newLink) {
     const status = await data(`${path}/share`);
-    const expires = picker('有效期', [['24', '24 小时'], ['1', '1 小时'], ['168', '7 天'], ['', '长期有效']]);
+    const expires = picker('有效期', [['24', '24 小时'], ['1', '1 小时'], ['168', '7 天'], ['', '长期有效'], ['custom', '指定到期时间']]);
+    const until = node('input', { type: 'datetime-local' });
+    const dateField = node('label', { hidden: true }, '到期时间', until);
+    expires.addEventListener('change', () => { dateField.hidden = expires.value !== 'custom'; });
     const actions = [expires, button(status.status === 'active' ? '更换链接' : '生成链接', async () => {
+        const custom = expires.value === 'custom';
+        const end = custom ? new Date(until.value) : null;
+        if (custom && !(end.getTime() > Date.now())) throw new Error('请选择一个晚于现在的到期时间。');
         if (status.status === 'active' && !confirm('更换后，原链接将立即失效。继续？')) return;
-        const result = await data(`${path}/share`, { method: 'POST', json: { hours: expires.value ? Number(expires.value) : null } });
+        const result = await data(`${path}/share`, { method: 'POST', json: {
+            hours: custom || !expires.value ? null : Number(expires.value), expiresAt: end?.toISOString() ?? null
+        } });
         await showShare(path, new URL(result.path, location.origin).href);
     }, 'primary')];
     if (status.status === 'active') actions.push(button('撤销', async () => {
@@ -644,12 +796,17 @@ async function showShare(path, newLink) {
         await showShare(path);
     }, 'danger'));
     const labels = { none: '未生成', active: '有效', revoked: '已撤销', expired: '已过期' };
-    const details = [node('p', { textContent: `状态 ${labels[status.status]} · 访问 ${status.visits ?? 0} 次${status.expiresAt ? ` · ${stamp(status.expiresAt)} 到期` : ''}` })];
+    const details = [node('p', { textContent: `状态 ${labels[status.status]} · 访问 ${status.visits ?? 0} 次${status.expiresAt ? ` · ${stamp(status.expiresAt)} 到期` : ''}` }), dateField];
     if (newLink) {
         const field = node('input', { value: newLink, readOnly: true });
         details.push(node('label', {}, '复制此链接，在未登录的窗口中打开', field), button('复制链接', async () => {
-            await navigator.clipboard.writeText(newLink);
-            notify('链接已复制。');
+            field.focus();
+            field.select();
+            try {
+                if (navigator.clipboard) await navigator.clipboard.writeText(newLink);
+                else if (!document.execCommand('copy')) throw new Error();
+                notify('链接已复制。');
+            } catch { notify('链接已选中，按 Ctrl+C 复制。'); }
         }));
     } else if (status.status === 'active') details.push(node('p', { className: 'muted', textContent: '完整地址仅在生成时显示。如需新的地址，请更换链接。' }));
     openDialog('分享', ...details, node('div', { className: 'row buttons' }, ...actions,
@@ -663,8 +820,13 @@ function fillNavigation() {
     if (has('admin.metadata_view')) links.push(['metadata', '全站图文档', () => renderList('metadata')]);
     if (has('admin.user_manage')) links.push(['accounts', '用户管理', accountsPage], ['roles', '角色与权限', rolesPage]);
     if (has('admin.log_view')) links.push(['logs', '操作日志', logsPage]);
+    const icons = { diagrams: 'file', folders: 'folder', shared: 'share', search: 'search', trash: 'trash',
+        metadata: 'list', accounts: 'user', roles: 'roles', logs: 'clock' };
+    $('#new-diagram').hidden = !has('diagram.create');
     $('#navigation').replaceChildren(...links.map(([kind, label, action]) => {
-        const control = button(label, action);
+        const control = button(label, () => { if (!confirmNavigation || confirmNavigation()) return action(); });
+        control.prepend(icon(icons[kind]));
+        if (['metadata', 'accounts', 'roles', 'logs'].includes(kind)) control.classList.add('admin-nav');
         control.dataset.page = kind;
         if (kind === selected) control.setAttribute('aria-current', 'page');
         return control;
@@ -678,6 +840,7 @@ async function start() {
     $('#login').hidden = Boolean(session.user);
     if (!session.user) return;
     $('#account').textContent = session.user;
+    $('#avatar').textContent = Array.from(session.user)[0].toLocaleUpperCase();
     fillNavigation();
     renderList('diagrams');
 }
@@ -696,8 +859,10 @@ $('#login-form').addEventListener('submit', async event => {
     } catch (error) { message.textContent = error.message; }
     finally { submit.disabled = false; }
 });
+$('#new-diagram').addEventListener('click', () => createDiagram().catch(error => notify(error.message)));
 $('#logout').addEventListener('click', async () => {
     try {
+        if (confirmNavigation && !confirmNavigation()) return;
         await request('/logout', { method: 'POST' });
         page('diagrams');
         await start();

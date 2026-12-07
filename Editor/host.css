@@ -1,1 +1,10 @@
-a[href^="https://github.com/jgraph/drawio"] { display: none !important; }
+a[href^="https://github.com/jgraph/drawio"],
+.geEditor a[href^="https://www.drawio.com"],
+.geEditor a[href^="https://app.diagrams.net"] { display: none !important; }
+
+.geEditor > .geMenubarContainer,
+.geEditor > .geToolbarContainer { background: #fff !important; border-color: #e6ecf4 !important; }
+.geEditor > .geSidebarContainer { background-color: #fff !important; border-color: #e6ecf4 !important; }
+.geEditor > .geDiagramContainer { background-color: #f0f3f8 !important; }
+.geEditor .geFilenameContainer { display: none !important; }
+.geEditor .geButton:focus-visible { outline: 2px solid #1677ed; }

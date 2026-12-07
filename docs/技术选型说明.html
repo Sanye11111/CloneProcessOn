@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>CloneProcessOn 技术选型说明</title>
+<style>
+@page { size: A4; margin: 20mm 21mm; }
+* { box-sizing: border-box; }
+body { margin: 0; color: #172f25; font: 10.5pt/1.53 "Microsoft YaHei", sans-serif; }
+header { border-bottom: 1.5px solid #185f47; padding-bottom: 12px; margin-bottom: 16px; }
+h1 { font-size: 23pt; margin: 0; }
+h2 { font-size: 13pt; margin: 14px 0 5px; }
+p { margin: 0 0 8px; }
+code { font: 9pt Consolas, monospace; overflow-wrap: anywhere; }
+section { break-inside: avoid; }
+.stamp { font-size: 9pt; color: #4b6759; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CloneProcessOn 技术选型说明</h1>
+  <p class="stamp">.NET 平台技术期末项目 · 自托管 draw.io</p>
+</header>
+<section>
+  <h2>集成方式与备选方案</h2>
+  <p>采用 ASP.NET Core Minimal API、EF Core 和 SQL Server。工作台使用静态 HTML 与原生 JavaScript。draw.io 固定在 v32.8.2，源码随系统交付。Kestrel 在独立 origin 提供编辑器和预览资源。工作台用 iframe 与 <code>postMessage</code> 加载和保存绘图，并核对来源窗口与 origin。SQL Server 保存原始字节及版本和权限元数据。</p>
+  <p>diagrams.net 在线嵌入能减少部署步骤，但断开外网时会失去编辑器服务。另一种方案是直接修改 draw.io 的业务源码来实现账号和保存逻辑，维护时需长期合并上游变更。本项目用本地嵌入协议和独立宿主控制业务，配置钩子与样式负责裁剪菜单。</p>
+</section>
+<section>
+  <h2>固定版本的验证结果</h2>
+  <p>源码提交为 <code>b998f67261024ae24fcdf05be8a565fabaeff832</code>。运行 <code>node tools/verify.mjs</code>，可复查编辑器加载与保存、浏览器 PNG/SVG 文件签名、原始 .drawio 字节往返、访客渲染及链接撤销。在限制外部域名解析的 Edge 中实测通过，所观察页面的外部 HTTP 请求为 0。变更本地端口后，发布目录也通过同一流程。</p>
+</section>
+<section>
+  <h2>部署边界与局限</h2>
+  <p>内核借助上游嵌入模式与自托管镜像支持的配置；首版验证和最终验证均以固定源码版本为准。PNG/SVG 使用浏览器生成，当前画布的外部图片地址受离线策略约束。图文件由编辑器解释，服务端仅保存字节，损坏的图文件可能无法显示。访问统计以取得图数据为一次，前台状态探测不计数。浏览器可以记住已看过的数据，撤销后服务端会拒绝后续请求。</p>
+</section>
+<section>
+  <h2>运行环境与启动方式</h2>
+  <p>需要 .NET 10 ASP.NET Core Runtime 和 SQL Server。开发机可用 <code>dotnet publish CloneProcessOn.csproj -c Release -o &lt;输出目录&gt;</code> 生成发布包。在发布目录设置管理员初始密码 <code>FLOWDESK_BOOTSTRAP_PASSWORD</code> 和数据库连接，再运行 <code>dotnet CloneProcessOn.dll</code>。默认入口为 <code>http://localhost:5189</code>。</p>
+  <p>内网部署时，<code>Hosting__SiteOrigin</code> 与 <code>Hosting__EditorOrigin</code> 使用可解析到服务器的两个不同主机名和端口。数据库用 <code>ConnectionStrings__Flowdesk</code> 指定。登录后由管理员创建普通用户，答辩时以普通用户新建并保存，再用未登录的窗口测试分享。命令与部署配置见项目 README。</p>
+</section>
+</body>
+</html>

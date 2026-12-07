@@ -26,6 +26,7 @@ public sealed class FlowDb(DbContextOptions<FlowDb> options) : DbContext(options
         model.Entity<Session>().HasIndex(s => s.ExpiresAt);
         model.Entity<Diagram>().Property(d => d.Title).HasMaxLength(100);
         model.Entity<Diagram>().HasIndex(d => new { d.OwnerId, d.DeletedAt, d.UpdatedAt });
+        model.Entity<Diagram>().HasIndex(d => d.DeletedAt).HasFilter("[DeletedAt] IS NOT NULL");
         model.Entity<Diagram>().HasOne<Account>().WithMany().HasForeignKey(d => d.OwnerId)
             .OnDelete(DeleteBehavior.Restrict);
         model.Entity<Diagram>().HasOne(d => d.Creator).WithMany().HasForeignKey(d => d.CreatorId)

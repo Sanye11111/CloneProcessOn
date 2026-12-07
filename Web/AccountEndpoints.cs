@@ -20,7 +20,7 @@ public static class AccountEndpoints
             user = ctx.User.Identity?.Name,
             role = ctx.User.FindFirstValue(ClaimTypes.Role),
             permissions = await permissions.For(ctx.User.FindFirstValue(ClaimTypes.Role), ct)
-        }));
+        })).AllowAnonymous();
 
         api.MapPost("/login", async (Login input, HttpContext ctx, FlowDb db, IPasswordHasher<Account> passwords, CancellationToken ct) =>
         {
@@ -51,7 +51,7 @@ public static class AccountEndpoints
             ], CookieAuthenticationDefaults.AuthenticationScheme);
             await ctx.SignInAsync(new ClaimsPrincipal(identity), new AuthenticationProperties { ExpiresUtc = session.ExpiresAt });
             return Results.NoContent();
-        });
+        }).AllowAnonymous();
 
         api.MapPost("/logout", async (HttpContext ctx, FlowDb db, CancellationToken ct) =>
         {

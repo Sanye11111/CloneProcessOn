@@ -125,13 +125,15 @@ public sealed class DiagramService(FlowDb db)
         return true;
     }
 
-    public IQueryable<ShareLink> ValidShare(string token, DateTimeOffset now)
+    private IQueryable<ShareLink> ValidToken(string token, DateTimeOffset now)
     {
         var hash = Hash(token);
         return db.Shares.Where(s => s.TokenHash == hash && s.RevokedAt == null &&
-            (s.ExpiresAt == null || s.ExpiresAt > now) &&
-            db.Diagrams.Any(d => d.Id == s.DiagramId && d.DeletedAt == null));
+            (s.ExpiresAt == null || s.ExpiresAt > now));
     }
+
+    public IQueryable<ShareLink> ValidShare(string token, DateTimeOffset now) =>
+        ValidToken(token, now).Where(s => db.Diagrams.Any(d => d.Id == s.DiagramId && d.DeletedAt == null));
 
     public async Task<SharedContent?> OpenShare(string token, CancellationToken ct)
     {
@@ -143,7 +145,8 @@ public sealed class DiagramService(FlowDb db)
                           select new SharedContent(d.Title, v.Xml)).AsNoTracking().SingleOrDefaultAsync(ct);
         if (data is null) return null;
 
-        var counted = await ValidShare(token, DateTimeOffset.UtcNow)
+        // Moving a diagram to the trash revokes its link in the same transaction.
+        var counted = await ValidToken(token, DateTimeOffset.UtcNow)
             .ExecuteUpdateAsync(set => set.SetProperty(s => s.Visits, s => s.Visits + 1), ct);
         return counted == 1 ? data : null;
     }

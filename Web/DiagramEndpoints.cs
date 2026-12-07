@@ -188,8 +188,11 @@ public static class DiagramEndpoints
         });
         shares.MapPost("", async (Guid id, ShareInput input, HttpContext ctx, DiagramService service, CancellationToken ct) =>
         {
-            if (input.Hours is not (null or 1 or 24 or 168)) return Error("请选择列表中的有效期。");
-            DateTimeOffset? expires = input.Hours is int hours ? DateTimeOffset.UtcNow.AddHours(hours) : null;
+            var now = DateTimeOffset.UtcNow;
+            if (input.Hours is not (null or 1 or 24 or 168) || (input.Hours.HasValue && input.ExpiresAt.HasValue))
+                return Error("请选择一种有效期。");
+            if (input.ExpiresAt <= now) return Error("到期时间须晚于当前时间。");
+            DateTimeOffset? expires = input.Hours is int hours ? now.AddHours(hours) : input.ExpiresAt?.ToUniversalTime();
             var token = await service.Share(UserId(ctx.User), id, expires, ct);
             return token is null ? Missing() : Results.Ok(new { path = "/s/" + token, expiresAt = expires });
         });
@@ -223,6 +226,15 @@ public static class DiagramEndpoints
             if (!DiagramService.TokenShape(token) || !await GuestAllowed(permissions, ct)) return InvalidShare();
             var data = await service.OpenShare(token, ct);
             return data is null ? InvalidShare() : Results.Ok(data);
+        }).AllowAnonymous();
+
+        app.MapMethods("/api/public/{token}", ["HEAD"], async (string token, HttpContext ctx, DiagramService service,
+            Permissions permissions, CancellationToken ct) =>
+        {
+            if (ctx.User.Identity?.IsAuthenticated == true) return Results.StatusCode(403);
+            return DiagramService.TokenShape(token) && await GuestAllowed(permissions, ct) &&
+                await service.ValidShare(token, DateTimeOffset.UtcNow).AnyAsync(ct)
+                ? Results.NoContent() : Results.NotFound();
         }).AllowAnonymous();
     }
 
@@ -272,6 +284,6 @@ public static class DiagramEndpoints
 
     private sealed record TitleInput(string? Title, Guid? FolderId);
     private sealed record FolderInput(Guid? FolderId);
-    private sealed record ShareInput(int? Hours);
+    private sealed record ShareInput(int? Hours, DateTimeOffset? ExpiresAt);
     private sealed record VersionInput(long Version);
 }

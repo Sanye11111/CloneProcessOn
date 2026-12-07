@@ -5,11 +5,13 @@ using CloneProcessOn.Domain;
 using CloneProcessOn.Infrastructure;
 using CloneProcessOn.Web;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.FileProviders;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.Configure<Microsoft.AspNetCore.Routing.RouteHandlerOptions>(options => options.ThrowOnBadRequest = false);
 var siteOrigin = Origin(builder.Configuration["Hosting:SiteOrigin"] ?? "http://localhost:5189");
 var editorOrigin = Origin(builder.Configuration["Hosting:EditorOrigin"] ?? "http://127.0.0.1:5190");
 if (siteOrigin.Port == editorOrigin.Port || siteOrigin.Host.Equals(editorOrigin.Host, StringComparison.OrdinalIgnoreCase))
@@ -52,7 +54,8 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         return Task.CompletedTask;
     };
 });
-var authorization = builder.Services.AddAuthorizationBuilder();
+var authorization = builder.Services.AddAuthorizationBuilder()
+    .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
 foreach (var permission in Permissions.Matrix.Where(r => r.Key != Roles.Guest)
     .SelectMany(r => r.Value).Distinct())
 {
@@ -128,9 +131,10 @@ app.Use(async (ctx, next) =>
 app.UseStaticFiles();
 app.UseAuthentication();
 app.UseAuthorization();
-app.MapGet("/", () => Results.File(Path.Combine(app.Environment.WebRootPath, "app-shell.html"), "text/html; charset=utf-8"));
+app.MapGet("/", () => Results.File(Path.Combine(app.Environment.WebRootPath, "app-shell.html"), "text/html; charset=utf-8"))
+    .AllowAnonymous();
 app.MapGet("/editor-origin.js", () =>
-    Results.Text($"export const editorOrigin = {JsonSerializer.Serialize(editor)};", "text/javascript; charset=utf-8"));
+    Results.Text($"export const editorOrigin = {JsonSerializer.Serialize(editor)};", "text/javascript; charset=utf-8")).AllowAnonymous();
 var api = app.MapGroup("/api").AddEndpointFilter(async (ctx, next) =>
 {
     if (!HttpMethods.IsGet(ctx.HttpContext.Request.Method))

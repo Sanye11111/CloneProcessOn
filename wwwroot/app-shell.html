@@ -10,19 +10,25 @@
 </head>
 <body>
   <div id="shell" class="shell" hidden>
+    <header class="workspace-header">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>CloneProcessOn</a>
+      <details class="account menu">
+        <summary aria-label="账号菜单"><span id="avatar" class="avatar" aria-hidden="true"></span><span id="account"></span><span class="caret" aria-hidden="true"></span></summary>
+        <div class="menu-items">
+          <button id="change-password" type="button">修改密码</button>
+          <button id="logout" type="button">退出登录</button>
+        </div>
+      </details>
+    </header>
     <aside class="sidebar">
-      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">◇</span>CloneProcessOn</a>
+      <button id="new-diagram" type="button" class="primary sidebar-create" hidden><span class="icon icon-plus" aria-hidden="true"></span>新建流程图</button>
       <nav id="navigation" aria-label="工作区"></nav>
-      <div class="account">
-        <span id="account"></span>
-        <div class="row"><button id="change-password" class="quiet">修改密码</button><button id="logout" class="quiet">退出登录</button></div>
-      </div>
     </aside>
     <main id="main" class="main" tabindex="-1"></main>
   </div>
   <main id="login" class="login" hidden>
     <section class="login-card">
-      <div class="brand-mark" aria-hidden="true">◇</div>
+      <div class="brand-mark" aria-hidden="true"></div>
       <h1>CloneProcessOn</h1>
       <form id="login-form">
         <label>用户名<input name="name" autocomplete="username" maxlength="40" required></label>

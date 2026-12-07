@@ -3,3 +3,5 @@ obj/
 *.user
 appsettings.Local.json
 .verification/
+output/CloneProcessOn-source.zip
+output/CloneProcessOn-release.zip
