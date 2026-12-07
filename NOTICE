@@ -1,0 +1,11 @@
+CloneProcessOn includes draw.io v32.8.2 from https://github.com/jgraph/drawio
+Pinned upstream commit: b998f67261024ae24fcdf05be8a565fabaeff832
+
+draw.io contains copyright notices for JGraph Holdings Ltd and draw.io AG.
+The upstream Apache License, Version 2.0, is distributed at third-party/drawio/LICENSE.
+The full pinned upstream source distribution and its embedded copyright and
+third-party license notices are retained under third-party/drawio/.
+
+The host integration and read-only viewer adapter are separate project files.
+Editor/js/PostConfig.js adapts the upstream PostConfig.js configuration hook.
+This notice identifies the upstream component and accompanies its license.

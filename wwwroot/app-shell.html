@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CloneProcessOn</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div id="shell" class="shell" hidden>
+    <aside class="sidebar">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">◇</span>CloneProcessOn</a>
+      <nav id="navigation" aria-label="工作区"></nav>
+      <div class="account"><span id="account"></span><button id="logout" class="quiet">退出登录</button></div>
+    </aside>
+    <main id="main" class="main" tabindex="-1"></main>
+  </div>
+  <main id="login" class="login" hidden>
+    <section class="login-card">
+      <div class="brand-mark" aria-hidden="true">◇</div>
+      <h1>CloneProcessOn</h1>
+      <form id="login-form">
+        <label>用户名<input name="name" autocomplete="username" maxlength="40" required></label>
+        <label>密码<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+        <p id="login-message" class="error" role="alert"></p>
+        <button class="primary" type="submit">登录</button>
+      </form>
+    </section>
+  </main>
+  <p id="startup" class="startup" role="status">正在打开工作台…</p>
+  <dialog id="modal"></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>
