@@ -60,6 +60,12 @@ public sealed class Collaborator
     public bool CanEdit { get; set; }
 }
 
+public sealed class DiagramFavorite
+{
+    public Guid DiagramId { get; set; }
+    public Guid AccountId { get; set; }
+}
+
 public sealed class DisabledPermission
 {
     public required string Role { get; set; }

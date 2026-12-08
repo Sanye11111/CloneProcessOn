@@ -17,6 +17,16 @@ let expandedFileTree = true;
 let selectedFolder = null;
 const selectedDiagramIds = new Set();
 const workspaceTools = $('#workspace-tools');
+const sidebarToggle = $('#sidebar-toggle');
+
+function setSidebarCollapsed(collapsed) {
+    shell.classList.toggle('sidebar-collapsed', collapsed);
+    sidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+    sidebarToggle.setAttribute('aria-label', collapsed ? '展开侧边栏' : '收起侧边栏');
+    sidebarToggle.title = collapsed ? '展开侧边栏' : '收起侧边栏';
+    sidebarToggle.querySelector('span').textContent = collapsed ? '›' : '‹';
+    localStorage.setItem('cloneprocess-sidebar-collapsed', String(collapsed));
+}
 
 function node(tag, options = {}, ...children) {
     const item = Object.assign(document.createElement(tag), options);
@@ -121,6 +131,20 @@ async function request(path, options = {}) {
 
 async function data(path, options) { return (await request(path, options)).json(); }
 const stamp = value => value ? time.format(new Date(value)) : '—';
+function relativeTime(value) {
+    if (!value) return '—';
+    const elapsed = Math.max(0, Date.now() - new Date(value).getTime());
+    const minutes = Math.floor(elapsed / 60000);
+    if (minutes < 1) return '刚刚';
+    if (minutes < 60) return `${minutes}分钟前`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours}小时前`;
+    const days = Math.floor(hours / 24);
+    if (days < 30) return `${days}天前`;
+    const months = Math.floor(days / 30);
+    if (months < 12) return `${months}个月前`;
+    return `${Math.floor(months / 12)}年前`;
+}
 const formatSize = value => value < 1024 ? `${value} B` : `${(value / 1024).toFixed(1)} KB`;
 const titleInput = value => node('input', { name: 'title', required: true, maxLength: 100, value });
 const has = permission => session.permissions.includes(permission);
@@ -179,7 +203,7 @@ function page(kind) {
     confirmNavigation = undefined;
     shell.classList.remove('editing');
     $('#workspace-search').hidden = !['diagrams', 'trash', 'shared', 'search', 'metadata'].includes(kind);
-    workspaceTools.hidden = !['diagrams', 'trash', 'shared', 'search'].includes(kind);
+    workspaceTools.hidden = !['diagrams', 'trash', 'shared', 'search', 'favorites'].includes(kind);
     navigation = new AbortController();
     selected = kind;
     for (const control of $('#navigation').querySelectorAll('[data-page]')) {
@@ -229,10 +253,12 @@ function fileCard(item, heading, actions, trash) {
     cover.setAttribute('aria-hidden', 'true');
     if (!trash && item.id) cover.dataset.diagramId = item.id;
     if (!trash && heading instanceof HTMLButtonElement) heading.prepend(cover);
+    const details = node('div', { className: 'file-card-info' }, heading,
+        node('span', { className: 'muted', textContent: stamp(trash ? item.deletedAt : item.updatedAt) }));
+    if (!trash) details.append(favoriteButton(item, () => renderList(selected, selectedFolder), true));
     const card = node('article', { className: 'file-card' },
         ...((trash || !(heading instanceof HTMLButtonElement)) ? [cover] : []),
-        node('div', { className: 'file-card-info' }, heading,
-            node('span', { className: 'muted', textContent: stamp(trash ? item.deletedAt : item.updatedAt) })),
+        details,
         ...(actions ? [actions] : []));
     if (!trash && item.owner && item.canEdit) {
         const selected = selectedDiagramIds.has(item.id);
@@ -258,6 +284,19 @@ function fileCard(item, heading, actions, trash) {
     return card;
 }
 
+function favoriteButton(item, refresh, compact = false) {
+    const control = button('', async () => {
+        await request(`/diagrams/${item.id}/favorite`, { method: item.isFavorite ? 'DELETE' : 'PUT' });
+        notify(item.isFavorite ? '已从我的收藏移除。' : '已加入我的收藏。');
+        await refresh();
+    }, compact ? 'file-card-favorite' : 'favorite-toggle');
+    control.append(icon('star'));
+    control.setAttribute('aria-pressed', String(item.isFavorite));
+    control.setAttribute('aria-label', item.isFavorite ? '取消收藏' : '加入我的收藏');
+    control.title = control.getAttribute('aria-label');
+    return control;
+}
+
 function renderList(kind, folderId = null) {
     selectedFolder = folderId;
     const signal = page(kind);
@@ -266,6 +305,7 @@ function renderList(kind, folderId = null) {
     const trash = kind === 'trash';
     const shared = kind === 'shared';
     const global = kind === 'search';
+    const favorites = kind === 'favorites';
     const organizing = !metadata && !trash && !shared && ordinary();
     const myFiles = kind === 'diagrams';
     const query = $('#workspace-query');
@@ -320,7 +360,14 @@ function renderList(kind, folderId = null) {
         sortMenu, layoutMenu);
     const content = node('div', {}, node('p', { className: 'empty', textContent: '正在加载…' }));
     const actions = [];
-    const pageHeading = heading(metadata ? '全站图文档' : trash ? '回收站' : shared ? '与我共享' : global ? '全局搜索' : '我的文件', ...actions);
+    if (trash && has('diagram.delete_own')) actions.push(button('清空回收站', async () => {
+        if (!confirm('清空回收站会永久删除其中所有流程图和历史版本，无法恢复。继续吗？')) return;
+        const result = await data('/trash', { method: 'DELETE' });
+        selectedDiagramIds.clear();
+        notify(`已清空回收站，永久删除 ${result.deleted} 个流程图。`);
+        await load();
+    }, 'clear-trash'));
+    const pageHeading = heading(metadata ? '全站图文档' : trash ? '回收站' : shared ? '与我共享' : favorites ? '我的收藏' : global ? '全局搜索' : '我的文件', ...actions);
     pageHeading.lastElementChild.append(workspaceTools);
     const breadcrumb = selectedFolder && selectedFolder !== 'root'
         ? workspaceFolders.find(folder => folder.id === selectedFolder)?.name ?? '文件'
@@ -386,11 +433,22 @@ function renderList(kind, folderId = null) {
         });
         const empty = filtered ? '找不到匹配的流程图。'
                 : trash ? '回收站为空。' : metadata ? '暂无图文档。' : shared ? '暂无共享给你的流程图。'
+                    : favorites ? '暂无收藏的流程图。'
                     : global ? '暂无可访问的流程图。'
                     : has('diagram.create') ? '暂无流程图，点击“新建流程图”开始。' : '暂无流程图。';
+        const noItems = trash
+            ? node('div', { className: 'trash-empty' }, icon('trash'), node('span', { textContent: empty }))
+            : node('p', { className: 'empty', textContent: empty });
+        const listEntries = grid || metadata || trash ? entries : entries.map((entry, index) => {
+            const item = result.items[index];
+            return [node('div', { className: 'list-title-cell' }, entry[0], favoriteButton(item, () => load(result.page))),
+                item.ownerName ?? '—', relativeTime(item.updatedAt), entry.at(-1)];
+        });
+        const headers = metadata ? ['标题', '创建者', '大小', '创建时间', '更新时间']
+            : trash ? ['文件名', '删除时间', '版本', '操作']
+                : ['文件名', '拥有者', '修改时间', '操作'];
         const list = grid && entries.length ? node('div', { className: 'file-grid' }, ...entries)
-            : table(metadata ? ['标题', '创建者', '大小', '创建时间', '更新时间']
-                : ['标题', ...(organizing ? ['文件夹'] : []), trash ? '删除时间' : '更新时间', '版本', '操作'], entries, empty);
+            : entries.length ? table(headers, listEntries, empty) : noItems;
         list.classList.add('diagram-results');
         content.replaceChildren(list, pagination(result, load));
         thumbnailObserver.disconnect();
@@ -402,7 +460,7 @@ function renderList(kind, folderId = null) {
         const requestNumber = ++revision;
         try {
             const params = new URLSearchParams({ q: query.value.trim(), page: current, sort: order.value, trash,
-                scope: shared ? 'shared' : global ? 'all' : 'own' });
+                scope: shared ? 'shared' : global ? 'all' : favorites ? 'favorites' : 'own' });
             if (myFiles && selectedFolder === 'root') params.set('root', 'true');
             else if (myFiles && selectedFolder) params.set('folder', selectedFolder);
             dates(params, from, to);
@@ -956,7 +1014,7 @@ async function showShare(path, newLink) {
 }
 
 function fillNavigation() {
-    const icons = { shared: 'share', search: 'search', trash: 'trash', metadata: 'list',
+    const icons = { shared: 'share', search: 'search', favorites: 'star', trash: 'trash', metadata: 'list',
         accounts: 'user', roles: 'roles', logs: 'clock' };
     const navigation = $('#navigation');
     const items = [];
@@ -1020,6 +1078,8 @@ function fillNavigation() {
     const links = [];
     if (ordinary()) links.push(['shared', '与我共享', () => renderList('shared'), 'share'],
         ['search', '全局搜索', () => renderList('search'), 'search']);
+    if (has('diagram.edit_own') || ordinary())
+        links.push(['favorites', '我的收藏', () => renderList('favorites'), 'star']);
     if (links.length) items.push(node('div', { className: 'sidebar-divider' }));
     items.push(node('div', { className: 'sidebar-divider' }));
     links.push(['trash', '回收站', () => renderList('trash'), 'trash']);
@@ -1049,6 +1109,7 @@ async function start() {
     $('#shell').hidden = !session.user;
     $('#login').hidden = Boolean(session.user);
     if (!session.user) return;
+    setSidebarCollapsed(localStorage.getItem('cloneprocess-sidebar-collapsed') === 'true');
     $('#account').textContent = session.user;
     $('#avatar').textContent = Array.from(session.user)[0].toLocaleUpperCase();
     expandedFileTree = localStorage.getItem('cloneprocess-file-tree-expanded') !== 'false';
@@ -1056,6 +1117,10 @@ async function start() {
     fillNavigation();
     renderList('diagrams');
 }
+
+sidebarToggle.addEventListener('click', () => {
+    setSidebarCollapsed(!shell.classList.contains('sidebar-collapsed'));
+});
 
 $('#login-form').addEventListener('submit', async event => {
     event.preventDefault();

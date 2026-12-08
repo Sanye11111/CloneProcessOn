@@ -12,6 +12,7 @@ public sealed class FlowDb(DbContextOptions<FlowDb> options) : DbContext(options
     public DbSet<ShareLink> Shares => Set<ShareLink>();
     public DbSet<Folder> Folders => Set<Folder>();
     public DbSet<Collaborator> Collaborators => Set<Collaborator>();
+    public DbSet<DiagramFavorite> DiagramFavorites => Set<DiagramFavorite>();
     public DbSet<DisabledPermission> DisabledPermissions => Set<DisabledPermission>();
     public DbSet<AuditEntry> AuditEntries => Set<AuditEntry>();
 
@@ -46,6 +47,11 @@ public sealed class FlowDb(DbContextOptions<FlowDb> options) : DbContext(options
         model.Entity<Collaborator>().HasKey(c => new { c.DiagramId, c.AccountId });
         model.Entity<Collaborator>().HasOne(c => c.Account).WithMany().HasForeignKey(c => c.AccountId)
             .OnDelete(DeleteBehavior.Restrict);
+        model.Entity<DiagramFavorite>().HasKey(f => new { f.AccountId, f.DiagramId });
+        model.Entity<DiagramFavorite>().HasOne<Diagram>().WithMany().HasForeignKey(f => f.DiagramId)
+            .OnDelete(DeleteBehavior.Cascade);
+        model.Entity<DiagramFavorite>().HasOne<Account>().WithMany().HasForeignKey(f => f.AccountId)
+            .OnDelete(DeleteBehavior.Cascade);
         model.Entity<DisabledPermission>().HasKey(p => new { p.Role, p.Permission });
         model.Entity<DisabledPermission>().Property(p => p.Role).HasMaxLength(12);
         model.Entity<DisabledPermission>().Property(p => p.Permission).HasMaxLength(64);

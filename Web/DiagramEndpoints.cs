@@ -13,19 +13,22 @@ public static class DiagramEndpoints
     {
         var owned = api.MapGroup("/diagrams").RequireAuthorization();
         owned.MapGet("", async (string? q, bool? trash, int? page, string? sort, string? scope, Guid? folder,
-            bool? root, DateTimeOffset? from, DateTimeOffset? to, HttpContext ctx,
+            bool? root, DateTimeOffset? from, DateTimeOffset? to, HttpContext ctx, FlowDb db,
             DiagramService diagrams, Permissions permissions, CancellationToken ct) =>
         {
             var user = UserId(ctx.User);
             var shared = scope == "shared";
             var global = scope == "all";
+            var favorites = scope == "favorites";
             if ((shared || global) && !ctx.User.IsInRole(Roles.User)) return Results.Forbid();
             if (from > to) return Error("创建时间的起点须早于终点。");
             var grants = await Grants(ctx, permissions, ct);
             var withinRetention = DateTimeOffset.UtcNow.AddDays(-30);
             var query = trash == true
                 ? diagrams.Owned(user).Where(d => d.DeletedAt >= withinRetention)
-                : shared || global ? diagrams.Accessible(user, global, true, false) : diagrams.Active(user);
+                : favorites
+                    ? diagrams.Accessible(user, true, true, false).Where(d => db.DiagramFavorites.Any(f => f.AccountId == user && f.DiagramId == d.Id))
+                    : shared || global ? diagrams.Accessible(user, global, true, false) : diagrams.Active(user);
             if (!string.IsNullOrWhiteSpace(q)) query = query.Where(d => d.Title.Contains(q.Trim()));
             if (!shared && folder.HasValue) query = query.Where(d => d.OwnerId == user && d.FolderId == folder);
             else if (!shared && root == true) query = query.Where(d => d.OwnerId == user && d.FolderId == null);
@@ -40,10 +43,45 @@ public static class DiagramEndpoints
                 .Select(d => new { d.Id, d.Title, d.UpdatedAt, d.DeletedAt, d.Version,
                     owner = d.OwnerId == user, folderId = d.OwnerId == user ? d.FolderId : null,
                     folderName = d.OwnerId == user && d.Folder != null ? d.Folder.Name : null,
+                    ownerName = db.Accounts.Where(a => a.Id == d.OwnerId).Select(a => a.Name).FirstOrDefault(),
+                    isFavorite = db.DiagramFavorites.Any(f => f.AccountId == user && f.DiagramId == d.Id),
                     canEdit = d.OwnerId == user ? mayEditOwn : mayEditShared && d.Collaborators.Any(c => c.AccountId == user && c.CanEdit) })
                 .ToListAsync(ct);
             return Results.Ok(new { items, total, page = current });
         });
+
+        api.MapDelete("/trash", async (HttpContext ctx, FlowDb db, CancellationToken ct) =>
+        {
+            var user = UserId(ctx.User);
+            var deleted = await db.Diagrams.Where(d => d.OwnerId == user && d.DeletedAt != null)
+                .ExecuteDeleteAsync(ct);
+            ctx.Items["AuditTarget"] = $"{deleted} diagrams";
+            return Results.Ok(new { deleted });
+        }).RequireAuthorization("diagram.delete_own");
+
+        owned.MapPut("/{id:guid}/favorite", async (Guid id, HttpContext ctx, DiagramService service,
+            FlowDb db, CancellationToken ct) =>
+        {
+            var user = UserId(ctx.User);
+            var access = await service.Accessible(user, true, ctx.User.IsInRole(Roles.User), false)
+                .AnyAsync(d => d.Id == id, ct);
+            if (!access) return Missing();
+            await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+            if (!await db.DiagramFavorites.AnyAsync(f => f.AccountId == user && f.DiagramId == id, ct))
+            {
+                db.DiagramFavorites.Add(new DiagramFavorite { AccountId = user, DiagramId = id });
+                await db.SaveChangesAsync(ct);
+            }
+            await tx.CommitAsync(ct);
+            return Results.NoContent();
+        }).RequireAuthorization("diagram.open");
+
+        owned.MapDelete("/{id:guid}/favorite", async (Guid id, HttpContext ctx, FlowDb db, CancellationToken ct) =>
+        {
+            await db.DiagramFavorites.Where(f => f.AccountId == UserId(ctx.User) && f.DiagramId == id)
+                .ExecuteDeleteAsync(ct);
+            return Results.NoContent();
+        }).RequireAuthorization("diagram.open");
 
         owned.MapPost("", async (TitleInput input, HttpContext ctx, DiagramService service, CancellationToken ct) =>
         {

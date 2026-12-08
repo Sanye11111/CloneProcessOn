@@ -96,6 +96,11 @@ try {
     await second.login(name, pass);
     const created = await (await user.req('/api/diagrams', 200, 'POST', { title: '初版验证流程' })).json();
     const path = `/api/diagrams/${created.id}`;
+    await user.req(`${path}/favorite`, 204, 'PUT');
+    const favorites = await (await user.req('/api/diagrams?scope=favorites', 200)).json();
+    assert.deepEqual(favorites.items.map(item => [item.id, item.isFavorite]), [[created.id, true]]);
+    await user.req(`${path}/favorite`, 204, 'DELETE');
+    assert.equal((await (await user.req('/api/diagrams?scope=favorites', 200)).json()).total, 0);
     const metadata = await (await admin.req('/api/admin/metadata?q=' + encodeURIComponent('初版验证流程'), 200)).json();
     assert(metadata.items.every(item => !('xml' in item) && !('content' in item)));
     const parallel = await Promise.all([
@@ -219,11 +224,33 @@ try {
     await until(() => evalJs(`document.querySelector('#login')?.hidden === false`), 'login UI');
     await evalJs(`(() => { const f=document.querySelector('#login-form'); f.elements.namedItem("name").value=${JSON.stringify(name)}; f.elements.namedItem("password").value=${JSON.stringify(pass)}; f.requestSubmit(); })()`);
     await until(() => evalJs(`document.querySelector('.file-grid')?.textContent.includes('初版验证流程')`), 'diagram card UI');
+    assert(await evalJs(`document.querySelector('#sidebar-toggle')?.getAttribute('aria-expanded') === 'true'`));
+    assert(await evalJs(`Array.from(document.querySelectorAll('#navigation button')).some(button=>button.textContent==='我的收藏')`));
+    await evalJs(`Array.from(document.querySelectorAll('.file-card')).find(card=>card.textContent.includes('初版验证流程')).querySelector('.file-card-favorite').click()`);
+    await until(() => evalJs(`Array.from(document.querySelectorAll('.file-card')).find(card=>card.textContent.includes('初版验证流程'))?.querySelector('.file-card-favorite')?.getAttribute('aria-pressed') === 'true'`), 'favorite diagram from card');
+    await evalJs(`Array.from(document.querySelectorAll('#navigation button')).find(button=>button.textContent==='我的收藏').click()`);
+    await until(() => evalJs(`document.querySelector('.file-grid')?.textContent.includes('初版验证流程')`), 'favorite diagrams page');
+    assert(await evalJs(`!document.querySelector('.file-grid')?.textContent.includes('模板')`));
+    await evalJs(`Array.from(document.querySelectorAll('.file-card')).find(card=>card.textContent.includes('初版验证流程')).querySelector('.file-card-favorite').click()`);
+    await until(() => evalJs(`document.querySelector('.empty')?.textContent === '暂无收藏的流程图。'`), 'remove favorite diagram');
+    await evalJs(`Array.from(document.querySelectorAll('#navigation button')).find(button=>button.textContent==='我的文件').click()`);
+    await until(() => evalJs(`document.querySelector('.file-grid')?.textContent.includes('初版验证流程')`), 'return to my files');
+    await evalJs(`document.querySelector('#sidebar-toggle').click()`);
+    assert(await evalJs(`document.querySelector('#shell').classList.contains('sidebar-collapsed')`));
+    await evalJs(`document.querySelector('#sidebar-toggle').click()`);
+    assert(await evalJs(`!document.querySelector('#shell').classList.contains('sidebar-collapsed')`));
+    assert(await evalJs(`localStorage.getItem('cloneprocess-sidebar-collapsed') === 'false'`));
     assert(await evalJs(`document.querySelector('#workspace-query').placeholder === '搜索文件/协作文件、文件夹，支持全文检索'`));
     assert(await evalJs(`document.querySelector('.file-card .card-hover-tools .card-quick-export') !== null`));
+    await evalJs(`Array.from(document.querySelectorAll('#navigation button')).find(button=>button.textContent==='回收站').click()`);
+    await until(() => evalJs(`document.querySelector('.trash-empty .icon-trash') !== null`), 'trash empty illustration');
+    assert(await evalJs(`Array.from(document.querySelectorAll('.page-head button')).some(button=>button.textContent==='清空回收站')`));
+    await evalJs(`Array.from(document.querySelectorAll('#navigation button')).find(button=>button.textContent==='我的文件').click()`);
+    await until(() => evalJs(`document.querySelector('.file-grid')?.textContent.includes('初版验证流程')`), 'return to my files from trash');
     await evalJs(`document.querySelector('[aria-label="切换视图"]').click()`);
     await evalJs(`Array.from(document.querySelectorAll('.layout-menu button')).find(b => b.textContent.includes('列表视图')).click()`);
     await until(() => evalJs(`document.querySelector('#main table')?.textContent.includes('初版验证流程')`), 'diagram list UI');
+    assert(await evalJs(`Array.from(document.querySelectorAll('#main th')).map(th=>th.textContent).join('|') === '文件名|拥有者|修改时间|操作'`));
     assert(await evalJs('innerWidth === 1366 && document.documentElement.scrollWidth <= innerWidth'));
     await screenshot('workspace-list.png');
     await evalJs(`document.querySelector('[aria-label="切换视图"]').click()`);
@@ -412,6 +439,13 @@ try {
     await user.req(`${path}/content`, 404);
     await user.req(`${path}/restore`, 204, 'POST');
     await user.req(`${path}/content`, 200);
+    const trashItems = await Promise.all(['待清空回收站甲', '待清空回收站乙'].map(async title =>
+        (await user.req('/api/diagrams', 200, 'POST', { title })).json()));
+    for (const item of trashItems) await user.req(`/api/diagrams/${item.id}`, 204, 'DELETE');
+    assert.equal((await (await user.req('/api/diagrams?trash=true', 200)).json()).total, 2);
+    const clearedTrash = await (await user.req('/api/trash', 200, 'DELETE')).json();
+    assert.equal(clearedTrash.deleted, 2);
+    assert.equal((await (await user.req('/api/diagrams?trash=true', 200)).json()).total, 0);
 
     const collaboratorName = `editor-${randomUUID().slice(0, 8)}`;
     const collaborator = client();
