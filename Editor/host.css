@@ -4,7 +4,16 @@ a[href^="https://github.com/jgraph/drawio"],
 
 .geEditor > .geMenubarContainer,
 .geEditor > .geToolbarContainer { background: #fff !important; border-color: #e6ecf4 !important; }
-.geEditor > .geSidebarContainer { background-color: #fff !important; border-color: #e6ecf4 !important; }
-.geEditor > .geDiagramContainer { background-color: #f0f3f8 !important; }
+.geEditor > .geMenubarContainer { min-height: 38px; border-bottom: 1px solid #e6ecf4 !important; }
+.geEditor > .geToolbarContainer { min-height: 42px; padding-left: 12px !important; }
+.geEditor > .geSidebarContainer { background-color: #fff !important; border-color: #e6ecf4 !important; font-family: Inter, "Microsoft YaHei UI", "PingFang SC", sans-serif; }
+.geEditor > .geSidebarContainer:not(.geFormatContainer) { width: 246px; }
+.geEditor > .geSidebarContainer .geTitle { color: #25364c; font-weight: 600; }
+.geEditor > .geSidebarContainer button:hover,
+.geEditor > .geToolbarContainer button:hover,
+.geEditor > .geMenubarContainer button:hover { background-color: #f1f6fd !important; }
+.geEditor > .geDiagramContainer { background-color: #e9edf3 !important; }
+.geEditor > .geStatusContainer,
+.geEditor > .geTabContainer { background-color: #f5f7fa !important; border-color: #e2e7ef !important; }
 .geEditor .geFilenameContainer { display: none !important; }
 .geEditor .geButton:focus-visible { outline: 2px solid #1677ed; }

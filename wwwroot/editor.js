@@ -8,11 +8,12 @@ export function decodeXml(bytes) {
     return new TextDecoder(encoding).decode(data);
 }
 
-export function preview(container, xml) {
+export function preview(container, xml, options = {}) {
     const frame = document.createElement('iframe');
     frame.title = '流程图只读预览';
     frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
-    frame.addEventListener('load', () => frame.contentWindow.postMessage({ action: 'preview', xml }, editorOrigin));
+    frame.addEventListener('load', () => frame.contentWindow.postMessage({ action: 'preview', xml,
+        thumbnail: Boolean(options.thumbnail) }, editorOrigin));
     frame.src = `${editorOrigin}/viewer.html`;
     container.replaceChildren(frame);
 }

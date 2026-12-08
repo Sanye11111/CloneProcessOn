@@ -6,10 +6,13 @@ window.addEventListener('message', event => {
     const stage = document.querySelector('#stage');
     const graph = document.createElement('div');
     graph.className = 'mxgraph';
-    graph.setAttribute('data-mxgraph', JSON.stringify({
-        xml: event.data.xml, lightbox: false, nav: true, resize: true,
-        toolbar: 'pages zoom', 'toolbar-nohide': true, highlight: 'none'
-    }));
+    const options = event.data.thumbnail
+        ? { xml: event.data.xml, lightbox: false, nav: false, resize: true, 'auto-fit': true,
+            'auto-crop': true, toolbar: '', highlight: 'none' }
+        : { xml: event.data.xml, lightbox: false, nav: true, resize: true,
+            toolbar: 'pages zoom', 'toolbar-nohide': true, highlight: 'none' };
+    graph.setAttribute('data-mxgraph', JSON.stringify(options));
+    document.body.classList.toggle('thumbnail-preview', Boolean(event.data.thumbnail));
     stage.replaceChildren(graph);
     try { GraphViewer.processElements(); }
     catch { stage.textContent = '此文件无法预览。'; }

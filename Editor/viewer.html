@@ -3,7 +3,15 @@
 <head>
   <meta charset="utf-8">
   <title>流程图预览</title>
-  <style>body{margin:0;color:#182b25;font:15px system-ui}#stage{padding:22px;text-align:center}#stage .mxgraph{text-align:left;margin:auto}</style>
+  <style>
+    body{margin:0;color:#182b25;font:15px system-ui}
+    #stage{padding:22px;text-align:center}
+    #stage .mxgraph{text-align:left;margin:auto}
+    body.thumbnail-preview,#stage.thumbnail-preview{width:100%;height:100%;overflow:hidden}
+    body.thumbnail-preview #stage{display:grid;place-items:center;width:100%;height:100%;padding:0}
+    body.thumbnail-preview #stage .mxgraph{width:100%!important;height:100%!important;max-width:100%;max-height:100%;margin:0;overflow:hidden}
+    body.thumbnail-preview #stage .mxgraph svg{max-width:100%;max-height:100%}
+  </style>
   <script defer src="/js/viewer-static.min.js"></script>
   <script type="module" src="/viewer-host.js"></script>
 </head>

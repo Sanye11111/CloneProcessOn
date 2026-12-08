@@ -189,7 +189,7 @@ try {
     await cdp('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
     async function evalJs(expression) {
         const reply = await cdp('Runtime.evaluate', { expression, returnByValue: true }, sessionId);
-        if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? 'Browser error');
+        if (reply.exceptionDetails) throw new Error(`Browser expression failed: ${expression}. ${reply.exceptionDetails.exception?.description ?? 'Browser error'}`);
         return reply.result.value;
     }
     screenshot = async file => {
@@ -214,27 +214,49 @@ try {
     await cdp('Page.navigate', { url: origin }, sessionId);
     await until(() => evalJs(`document.querySelector('#login')?.hidden === false`), 'login UI');
     await evalJs(`(() => { const f=document.querySelector('#login-form'); f.elements.namedItem("name").value=${JSON.stringify(name)}; f.elements.namedItem("password").value=${JSON.stringify(pass)}; f.requestSubmit(); })()`);
+    await until(() => evalJs(`document.querySelector('.file-grid')?.textContent.includes('初版验证流程')`), 'diagram card UI');
+    await evalJs(`document.querySelector('[aria-label="切换视图"]').click()`);
+    await evalJs(`Array.from(document.querySelectorAll('.layout-menu button')).find(b => b.textContent.includes('列表视图')).click()`);
     await until(() => evalJs(`document.querySelector('#main table')?.textContent.includes('初版验证流程')`), 'diagram list UI');
     assert(await evalJs('innerWidth === 1366 && document.documentElement.scrollWidth <= innerWidth'));
     await screenshot('workspace-list.png');
-    await evalJs(`document.querySelector('[aria-label="卡片视图"]').click()`);
+    await evalJs(`document.querySelector('[aria-label="切换视图"]').click()`);
+    await evalJs(`Array.from(document.querySelectorAll('.layout-menu button')).find(b => b.textContent.includes('卡片视图')).click()`);
     await until(() => evalJs(`Boolean(document.querySelector('.file-grid .file-card'))`), 'card view');
+    await until(() => evalJs(`document.querySelectorAll('.file-cover iframe').length > 0`), 'diagram card previews');
+    await sleep(900);
     await screenshot('workspace-grid.png');
     await evalJs(`Array.from(document.querySelectorAll('.file-card')).find(card => card.textContent.includes('初版验证流程')).querySelector('summary').click()`);
     assert(await evalJs(`Boolean(document.querySelector('.file-card .menu[open]'))`));
-    await evalJs(`document.querySelector('[aria-label="列表视图"]').click()`);
-    await evalJs(`Array.from(document.querySelectorAll('button')).find(b => b.textContent === '新建流程图').click()`);
+    await evalJs(`document.querySelector('[aria-label="切换视图"]').click()`);
+    await evalJs(`Array.from(document.querySelectorAll('.layout-menu button')).find(b => b.textContent.includes('列表视图')).click()`);
+    await evalJs(`document.querySelector('#new-diagram-menu').click()`);
     await until(() => evalJs(`document.querySelector('#modal[open] input[name=title]') !== null`), 'new diagram form');
     await evalJs(`(() => { const f=document.querySelector('#modal form'); f.elements.namedItem("title").value='首图可用性验证'; f.querySelector('button[type=submit]').click(); })()`);
     await until(() => evalJs(`Array.from(document.querySelectorAll('button')).some(b=>b.textContent === '保存' && !b.disabled)`), 'new diagram editor');
     const firstEditor = await until(async () => (await cdp('Target.getTargets')).targetInfos
         .find(info => info.type === 'iframe' && info.url.startsWith(editorOrigin + '/index.html')), 'draw.io iframe target');
     const { sessionId: frameSession } = await cdp('Target.attachToTarget', { targetId: firstEditor.targetId, flatten: true });
+    async function evalFrame(expression) {
+        const reply = await cdp('Runtime.evaluate', { returnByValue: true, expression }, frameSession);
+        if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? 'Editor frame error');
+        return reply.result.value;
+    }
+    assert(await evalJs(`document.querySelectorAll('.editor-rail button').length === 2`));
+    await evalJs(`document.querySelector('.editor-rail [aria-label="图形库"]').click()`);
+    await until(() => evalFrame(`document.querySelector('.geSidebarContainer:not(.geFormatContainer)').getBoundingClientRect().right < 10`), 'shape library collapse');
+    await evalJs(`document.querySelector('.editor-rail [aria-label="图形库"]').click()`);
+    await until(() => evalFrame(`document.querySelector('.geSidebarContainer:not(.geFormatContainer)').getBoundingClientRect().right > 100`), 'shape library restore');
+    assert(await evalFrame(`document.querySelector('.geSidebarContainer:not(.geFormatContainer)').textContent.includes('我的组件')`));
+    await evalJs(`document.querySelector('.editor-rail [aria-label="我的组件"]').click()`);
+    await until(() => evalFrame(`!document.querySelector('.geSidebarContainer:not(.geFormatContainer)').textContent.includes('我的组件')`), 'my components panel close');
+    await evalJs(`document.querySelector('.editor-rail [aria-label="我的组件"]').click()`);
+    await until(() => evalFrame(`document.querySelector('.geSidebarContainer:not(.geFormatContainer)').textContent.includes('我的组件')`), 'my components panel');
     const shape = await until(async () => {
         const reply = await cdp('Runtime.evaluate', { returnByValue: true, expression: `(() => {
             const sidebar = document.querySelector('.geSidebarContainer:not(.geFormatContainer)');
             const format = document.querySelector('.geFormatContainer');
-            if (!sidebar || !format || sidebar.offsetWidth < 100 || format.offsetWidth < 100 ||
+            if (!sidebar || !format || sidebar.offsetWidth < 100 ||
                 getComputedStyle(sidebar).transform !== 'none') return null;
             const element = Array.from(sidebar.querySelectorAll('.geItem')).find(el => el.getBoundingClientRect().width > 10 && el.querySelector('svg'));
             if (!element) return null;
@@ -285,11 +307,27 @@ try {
     assert.deepEqual(unexpectedLogs, []);
 
     await evalJs(`Array.from(document.querySelectorAll('button')).find(b => b.textContent === '返回列表').click()`);
-    await evalJs(`Array.from(document.querySelectorAll('button')).find(b => b.textContent === '文件夹').click()`);
-    await evalJs(`Array.from(document.querySelectorAll('button')).find(b => b.textContent === '新建文件夹').click()`);
+    assert(await evalJs(`document.querySelector('#navigation .tree-label')?.textContent === '我的文件'`));
+    await evalJs(`document.querySelector('.tree-disclosure').click()`);
+    assert(await evalJs(`document.querySelector('.tree-disclosure')?.getAttribute('aria-expanded') === 'false'`));
+    await evalJs(`document.querySelector('.tree-disclosure').click()`);
+    await evalJs(`document.querySelector('#sidebar-create .create-menu summary').click()`);
+    await evalJs(`document.querySelector('#new-folder').click()`);
     await until(() => evalJs(`document.querySelector('#modal[open] input[name=name]') !== null`), 'folder dialog');
     await evalJs(`(() => { const f=document.querySelector('#modal form'); f.elements.namedItem("name").value='界面验证文件夹'; f.requestSubmit(); })()`);
-    await until(() => evalJs(`document.querySelector('#main table')?.textContent.includes('界面验证文件夹')`), 'folder list UI');
+    await until(() => evalJs(`Array.from(document.querySelectorAll('.tree-folder')).some(e => e.textContent === '界面验证文件夹')`), 'folder tree UI');
+    await evalJs(`(() => { const row=Array.from(document.querySelectorAll('.tree-folder-row')).find(e=>e.textContent.includes('界面验证文件夹')); row.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:260,clientY:240})); })()`);
+    await until(() => evalJs(`Boolean(document.querySelector('#folder-context-menu'))`), 'folder context menu');
+    await evalJs(`Array.from(document.querySelectorAll('#folder-context-menu button')).find(b => b.textContent === '在此文件夹中新建流程图').click()`);
+    await until(() => evalJs(`document.querySelector('#modal[open] select[name=folderId]')?.value === document.querySelector('.tree-folder').dataset.folderId`), 'create diagram in folder');
+    await evalJs(`document.querySelector('#modal button:not([type=submit])').click()`);
+    await evalJs(`document.querySelector('[aria-label="筛选"]').click()`);
+    assert(await evalJs(`Boolean(document.querySelector('.date-filter[open] .filter-menu'))`));
+    await evalJs(`document.querySelector('[aria-label="排序"]').click()`);
+    assert(await evalJs(`Boolean(document.querySelector('.workspace-tools .sort-menu select'))`));
+    await evalJs(`document.querySelector('[aria-label="切换视图"]').click()`);
+    assert(await evalJs(`document.querySelectorAll('.workspace-tools .layout-menu button').length === 2`));
+    await evalJs(`document.querySelector('[aria-label="筛选"]').click()`);
     await screenshot('folders-v2.png');
     await evalJs(`Array.from(document.querySelectorAll('button')).find(b => b.textContent === '与我共享').click()`);
     await until(() => evalJs(`document.querySelector('#main')?.textContent.includes('暂无共享给你的流程图')`), 'shared empty state');

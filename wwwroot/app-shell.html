@@ -11,7 +11,13 @@
 <body>
   <div id="shell" class="shell" hidden>
     <header class="workspace-header">
-      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>CloneProcessOn</a>
+      <form id="workspace-search" class="header-search" hidden>
+        <label class="search-field"><span class="icon icon-search" aria-hidden="true"></span>
+          <input id="workspace-query" type="search" placeholder="搜索我的文件" aria-label="搜索我的文件" maxlength="100">
+        </label>
+        <button class="icon-button" type="submit" aria-label="搜索"><span class="icon icon-search" aria-hidden="true"></span></button>
+      </form>
+      <div id="workspace-tools" class="workspace-tools" hidden></div>
       <details class="account menu">
         <summary aria-label="账号菜单"><span id="avatar" class="avatar" aria-hidden="true"></span><span id="account"></span><span class="caret" aria-hidden="true"></span></summary>
         <div class="menu-items">
@@ -21,7 +27,18 @@
       </details>
     </header>
     <aside class="sidebar">
-      <button id="new-diagram" type="button" class="primary sidebar-create" hidden><span class="icon icon-plus" aria-hidden="true"></span>新建流程图</button>
+      <a class="brand" href="/" aria-label="CloneProcessOn 首页"><span class="brand-mark" aria-hidden="true"></span><span>CloneProcessOn</span></a>
+      <div id="sidebar-create" class="sidebar-create" hidden>
+        <button id="new-diagram" type="button" class="primary"><span class="icon icon-plus" aria-hidden="true"></span>新建</button>
+        <details class="menu create-menu">
+          <summary class="primary" aria-label="更多新建选项"><span class="caret" aria-hidden="true"></span></summary>
+          <div class="menu-items">
+            <button id="new-folder" type="button"><span class="icon icon-folder" aria-hidden="true"></span>文件夹</button>
+            <button id="new-diagram-menu" type="button"><span class="icon icon-file" aria-hidden="true"></span>流程图</button>
+            <button id="import-diagram" type="button"><span class="icon icon-import" aria-hidden="true"></span>导入 .drawio</button>
+          </div>
+        </details>
+      </div>
       <nav id="navigation" aria-label="工作区"></nav>
     </aside>
     <main id="main" class="main" tabindex="-1"></main>

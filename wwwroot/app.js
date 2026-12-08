@@ -11,7 +11,11 @@ let cleanupEditor;
 let confirmNavigation;
 let navigation;
 let toastTimer;
-let fileView = 'list';
+let fileView = localStorage.getItem('cloneprocess-file-view') || 'grid';
+let workspaceFolders = [];
+let expandedFileTree = true;
+let selectedFolder = null;
+const workspaceTools = $('#workspace-tools');
 
 function node(tag, options = {}, ...children) {
     const item = Object.assign(document.createElement(tag), options);
@@ -45,6 +49,31 @@ document.addEventListener('click', event => {
         if (!opened.contains(event.target) || event.target.closest('.menu-items :is(a, button)')) opened.open = false;
     }
 });
+
+function showFolderContextMenu(event, folder = null) {
+    event.preventDefault();
+    document.querySelector('#folder-context-menu')?.remove();
+    const entries = [
+        button(folder ? '在此文件夹中新建流程图' : '新建流程图', () => createDiagram(folder?.id ?? null)),
+        ...(!folder && ordinary() ? [
+            button('新建文件夹', () => editFolder()),
+            button('管理文件夹', () => foldersPage())
+        ] : []),
+        ...(folder ? [
+            button('重命名文件夹', () => editFolder(folder)),
+            button('删除文件夹', async () => {
+                if (!confirm(`删除“${folder.name}”？其中的流程图将移到根目录。`)) return;
+                await request(`/folders/${folder.id}`, { method: 'DELETE' });
+                await refreshFolders();
+                renderList('diagrams');
+            }, 'danger')
+        ] : [])
+    ];
+    const popup = node('div', { id: 'folder-context-menu', className: 'context-menu menu-items' }, ...entries);
+    document.body.append(popup);
+    popup.style.left = `${Math.min(event.clientX, innerWidth - popup.offsetWidth - 8)}px`;
+    popup.style.top = `${Math.min(event.clientY, innerHeight - popup.offsetHeight - 8)}px`;
+}
 document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     const opened = document.activeElement?.closest('.menu[open]');
@@ -52,6 +81,10 @@ document.addEventListener('keydown', event => {
         opened.open = false;
         opened.querySelector('summary').focus();
     }
+    document.querySelector('#folder-context-menu')?.remove();
+});
+document.addEventListener('click', event => {
+    if (!event.target.closest('#folder-context-menu')) document.querySelector('#folder-context-menu')?.remove();
 });
 
 function notify(message) {
@@ -144,10 +177,14 @@ function page(kind) {
     cleanupEditor = undefined;
     confirmNavigation = undefined;
     shell.classList.remove('editing');
+    $('#workspace-search').hidden = !['diagrams', 'trash', 'shared', 'search', 'metadata'].includes(kind);
+    workspaceTools.hidden = !['diagrams', 'trash', 'shared', 'search'].includes(kind);
     navigation = new AbortController();
     selected = kind;
-    for (const control of $('#navigation').children) {
-        if (control.dataset.page === kind) control.setAttribute('aria-current', 'page');
+    for (const control of $('#navigation').querySelectorAll('[data-page]')) {
+        const active = control.dataset.page === kind &&
+            (control.dataset.folderId === undefined || control.dataset.folderId === (selectedFolder ?? ''));
+        if (active) control.setAttribute('aria-current', 'page');
         else control.removeAttribute('aria-current');
     }
     return navigation.signal;
@@ -189,6 +226,7 @@ function fileCard(item, heading, actions, trash) {
     const cover = node('span', { className: 'file-cover' },
         node('span', { className: 'flow-thumbnail' }, node('i'), node('i'), node('i')));
     cover.setAttribute('aria-hidden', 'true');
+    if (!trash && item.id) cover.dataset.diagramId = item.id;
     if (!trash && heading instanceof HTMLButtonElement) heading.prepend(cover);
     return node('article', { className: 'file-card' },
         ...((trash || !(heading instanceof HTMLButtonElement)) ? [cover] : []),
@@ -197,57 +235,92 @@ function fileCard(item, heading, actions, trash) {
         ...(actions ? [actions] : []));
 }
 
-function renderList(kind) {
+function renderList(kind, folderId = null) {
+    selectedFolder = folderId;
     const signal = page(kind);
+    if (kind === 'diagrams') fillNavigation();
     const metadata = kind === 'metadata';
     const trash = kind === 'trash';
     const shared = kind === 'shared';
     const global = kind === 'search';
     const organizing = !metadata && !trash && !shared && ordinary();
-    const query = node('input', { type: 'search', placeholder: '按标题搜索', maxLength: 100 });
-    query.setAttribute('aria-label', '按标题搜索');
+    const myFiles = kind === 'diagrams';
+    const query = $('#workspace-query');
+    query.placeholder = metadata ? '搜索图文档' : '搜索我的文件';
     const order = picker('排序', [['updated', '最近更新'], ['title', '按标题']]);
-    const folderFilter = picker('所属文件夹', [['', '全部文件夹'], ['root', '根目录']]);
+    order.value = localStorage.getItem('cloneprocess-file-sort') || 'updated';
+    order.addEventListener('change', () => {
+        localStorage.setItem('cloneprocess-file-sort', order.value);
+        void load();
+    });
+    const folderFilter = picker('所属文件夹', [['', '全部文件'], ['root', '根目录'],
+        ...workspaceFolders.map(folder => [folder.id, folder.name])]);
+    folderFilter.value = selectedFolder ?? '';
+    folderFilter.addEventListener('change', () => {
+        selectedFolder = folderFilter.value || null;
+        if (folderFilter.value === 'root') selectedFolder = 'root';
+        fillNavigation();
+        void load();
+    });
     const from = dateInput('创建起始日期');
     const to = dateInput('创建结束日期');
-    const dateRange = node('div', { className: 'date-range' }, '创建日期', from, node('span', { textContent: '至' }), to);
+    const dateRange = node('div', { className: 'date-range' },
+        node('label', {}, '从', from), node('label', {}, '到', to));
     const dateFilter = node('details', { className: 'menu date-filter' },
-        node('summary', { className: 'button' }, '创建日期', node('span', { className: 'caret' })),
-        node('div', { className: 'menu-items' }, dateRange));
-    const viewButtons = ['list', 'grid'].map((view, index) => {
-        const label = index ? '卡片视图' : '列表视图';
-        const toggle = button('', () => { fileView = view; paint(); }, 'icon-button');
-        toggle.append(icon(view));
-        toggle.title = label;
-        toggle.setAttribute('aria-label', label);
-        toggle.dataset.view = view;
-        return toggle;
-    });
-    const viewSwitch = node('div', { className: 'view-switch' }, ...viewButtons);
-    viewSwitch.setAttribute('aria-label', '文件视图');
-    viewSwitch.setAttribute('role', 'group');
-    const toolbar = node('form', { className: 'row toolbar' },
-        node('div', { className: 'search-field' }, icon('search'), query),
-        ...(organizing ? [folderFilter] : []),
-        ...(!metadata && !trash ? [global ? dateRange : dateFilter] : []),
-        node('button', { type: 'submit', textContent: '搜索' }),
-        ...(metadata ? [] : [node('div', { className: 'row view-tools' }, order, viewSwitch)]));
+        node('summary', { className: 'icon-button', title: '筛选' }, icon('filter')),
+        node('div', { className: 'menu-items filter-menu' }, dateRange,
+            ...(myFiles ? [node('label', { className: 'folder-filter-label' }, '文件夹', folderFilter)] : []),
+            button('清除日期', () => { from.value = ''; to.value = ''; void load(); }),
+            button('应用筛选', () => { void load(); }, 'primary')));
+    dateFilter.querySelector('summary').setAttribute('aria-label', '筛选');
+    const sortMenu = node('details', { className: 'menu' },
+        node('summary', { className: 'icon-button', title: '排序' }, icon('sort')),
+        node('div', { className: 'menu-items sort-menu' }, order));
+    sortMenu.querySelector('summary').setAttribute('aria-label', '排序');
+    const layoutMenu = node('details', { className: 'menu' },
+        node('summary', { className: 'icon-button', title: '切换视图' }, icon('view')),
+        node('div', { className: 'menu-items layout-menu' },
+            ...[['list', '列表视图'], ['grid', '卡片视图']].map(([view, label]) => {
+                const select = button('', () => {
+                    fileView = view;
+                    localStorage.setItem('cloneprocess-file-view', view);
+                    paint();
+                    layoutMenu.open = false;
+                });
+                select.append(icon(view), node('span', { textContent: label }));
+                select.setAttribute('aria-pressed', String(view === fileView));
+                return select;
+            })));
+    layoutMenu.querySelector('summary').setAttribute('aria-label', '切换视图');
+    workspaceTools.replaceChildren(...(!metadata && !trash ? [dateFilter] : []),
+        sortMenu, layoutMenu);
     const content = node('div', {}, node('p', { className: 'empty', textContent: '正在加载…' }));
     const actions = [];
-    if (!metadata && !trash && !shared && !global && has('diagram.create')) {
-        if (ordinary()) {
-            const importButton = button('导入 .drawio', importDiagram);
-            importButton.prepend(icon('import'));
-            actions.push(importButton);
-        }
-    }
-    main.replaceChildren(heading(metadata ? '全站图文档' : trash ? '回收站' : shared ? '与我共享' : global ? '全局搜索' : '我的图', ...actions),
-        node('section', { className: 'panel' }, toolbar, content));
+    const pageHeading = heading(metadata ? '全站图文档' : trash ? '回收站' : shared ? '与我共享' : global ? '全局搜索' : '我的文件', ...actions);
+    pageHeading.lastElementChild.append(workspaceTools);
+    const breadcrumb = selectedFolder && selectedFolder !== 'root'
+        ? workspaceFolders.find(folder => folder.id === selectedFolder)?.name ?? '文件'
+        : trash ? '回收站' : shared ? '协作' : global ? '搜索结果' : '文件';
+    main.replaceChildren(pageHeading, node('div', { className: 'workspace-breadcrumb', textContent: breadcrumb }), content);
     let revision = 0;
     let loaded;
+    const thumbnailXml = new Map();
+    const thumbnailObserver = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            thumbnailObserver.unobserve(entry.target);
+            const id = entry.target.dataset.diagramId;
+            if (!thumbnailXml.has(id)) thumbnailXml.set(id, request(`/diagrams/${id}/content`, { signal })
+                .then(response => response.arrayBuffer()).then(decodeXml));
+            thumbnailXml.get(id).then(xml => {
+                if (!signal.aborted && entry.target.isConnected) preview(entry.target, xml, { thumbnail: true });
+            }).catch(() => {});
+        }
+    }, { rootMargin: '180px' });
 
     function paint() {
-        for (const toggle of viewButtons) toggle.setAttribute('aria-pressed', String(toggle.dataset.view === fileView));
+        for (const option of layoutMenu.querySelectorAll('button'))
+            option.setAttribute('aria-pressed', String(option.textContent.includes(fileView === 'list' ? '列表' : '卡片')));
         if (!loaded || signal.aborted) return;
         const { result, filtered } = loaded;
         const grid = !metadata && fileView === 'grid';
@@ -292,6 +365,9 @@ function renderList(kind) {
                 : ['标题', ...(organizing ? ['文件夹'] : []), trash ? '删除时间' : '更新时间', '版本', '操作'], entries, empty);
         list.classList.add('diagram-results');
         content.replaceChildren(list, pagination(result, load));
+        thumbnailObserver.disconnect();
+        if (grid && !trash) content.querySelectorAll('.file-cover[data-diagram-id]')
+            .forEach(cover => thumbnailObserver.observe(cover));
     }
 
     async function load(current = 1) {
@@ -299,8 +375,8 @@ function renderList(kind) {
         try {
             const params = new URLSearchParams({ q: query.value.trim(), page: current, sort: order.value, trash,
                 scope: shared ? 'shared' : global ? 'all' : 'own' });
-            if (folderFilter.value === 'root') params.set('root', 'true');
-            else if (folderFilter.value) params.set('folder', folderFilter.value);
+            if (myFiles && selectedFolder === 'root') params.set('root', 'true');
+            else if (myFiles && selectedFolder) params.set('folder', selectedFolder);
             dates(params, from, to);
             const result = await data(`${metadata ? '/admin/metadata' : '/diagrams'}?${params}`, { signal });
             if (requestNumber !== revision || signal.aborted) return;
@@ -310,12 +386,7 @@ function renderList(kind) {
             if (!signal.aborted && requestNumber === revision) content.replaceChildren(node('p', { className: 'empty error', textContent: error.message }));
         }
     }
-    toolbar.addEventListener('submit', event => { event.preventDefault(); void load(); });
-    order.addEventListener('change', () => void load());
-    folderFilter.addEventListener('change', () => void load());
-    if (organizing) data('/folders', { signal }).then(folders => {
-        folderFilter.append(...folders.map(f => node('option', { value: f.id, textContent: f.name })));
-    }).catch(error => { if (!signal.aborted) notify(error.message); });
+    $('#workspace-search').onsubmit = event => { event.preventDefault(); void load(); };
     paint();
     void load();
 }
@@ -328,9 +399,9 @@ async function folderPicker(selectedId = '') {
     return node('label', {}, '归属文件夹', field);
 }
 
-async function createDiagram() {
+async function createDiagram(folderId = null) {
     const fields = [node('label', {}, '流程图标题', titleInput(''))];
-    if (ordinary()) fields.push(await folderPicker());
+    if (ordinary()) fields.push(await folderPicker(folderId ?? ''));
     formDialog('新建流程图', fields, '创建并编辑', async form => {
         const item = await data('/diagrams', { method: 'POST', json: { title: form.get('title'), folderId: form.get('folderId') || null } });
         modal.close();
@@ -359,25 +430,34 @@ function deletePermanently(item, refresh) {
         }, 'danger')));
 }
 
+async function refreshFolders() {
+    workspaceFolders = ordinary() ? await data('/folders') : [];
+    fillNavigation();
+    return workspaceFolders;
+}
+
+function editFolder(folder = null) {
+    const field = node('input', { name: 'name', required: true, maxLength: 100, value: folder?.name ?? '' });
+    formDialog(folder ? '重命名文件夹' : '新建文件夹', [node('label', {}, '文件夹名称', field)], '保存', async form => {
+        await request(folder ? `/folders/${folder.id}` : '/folders',
+            { method: folder ? 'PUT' : 'POST', json: Object.fromEntries(form) });
+        await refreshFolders();
+        modal.close();
+        renderList('diagrams', folder?.id ?? null);
+    });
+}
+
 async function foldersPage() {
     const signal = page('folders');
-    async function edit(folder) {
-        const field = node('input', { name: 'name', required: true, maxLength: 100, value: folder?.name ?? '' });
-        formDialog(folder ? '重命名文件夹' : '新建文件夹', [node('label', {}, '文件夹名称', field)], '保存', async form => {
-            await request(folder ? `/folders/${folder.id}` : '/folders',
-                { method: folder ? 'PUT' : 'POST', json: Object.fromEntries(form) });
-            modal.close();
-            await foldersPage();
-        });
-    }
     const panel = node('div', { className: 'panel' }, node('p', { className: 'empty', textContent: '正在加载…' }));
-    main.replaceChildren(heading('文件夹', button('新建文件夹', () => edit(), 'primary')), panel);
+    main.replaceChildren(heading('文件夹', button('新建文件夹', () => editFolder(), 'primary')), panel);
     try {
         const items = await data('/folders', { signal });
         if (!signal.aborted) panel.replaceChildren(table(['名称', '操作'], items.map(f => [f.name,
-            node('div', { className: 'actions' }, button('重命名', () => edit(f)), button('删除', async () => {
+            node('div', { className: 'actions' }, button('重命名', () => editFolder(f)), button('删除', async () => {
                 if (!confirm(`删除“${f.name}”？其中的流程图将移到根目录。`)) return;
                 await request(`/folders/${f.id}`, { method: 'DELETE' });
+                await refreshFolders();
                 await foldersPage();
             }, 'danger'))]), '暂无文件夹。'));
     } catch (error) {
@@ -578,6 +658,24 @@ async function openEditor(id, back = 'diagrams') {
         const frame = node('iframe', { title: 'draw.io 流程图编辑器' });
         frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
         const send = message => frame.contentWindow.postMessage(JSON.stringify(message), editorOrigin);
+        const panelButton = (label, actionName, glyph) => {
+            const control = button('', () => {
+                send({ action: 'invokeAction', actionName });
+                control.setAttribute('aria-pressed', String(control.getAttribute('aria-pressed') !== 'true'));
+            }, 'editor-rail-button');
+            control.disabled = true;
+            control.title = label;
+            control.setAttribute('aria-label', label);
+            control.setAttribute('aria-pressed', 'true');
+            control.append(node('span', { className: `editor-rail-glyph ${glyph}` }));
+            return control;
+        };
+        const shapePanelButton = panelButton('图形库', 'toggleShapes', 'shapes');
+        const componentPanelButton = panelButton('我的组件', 'scratchpad', 'components');
+        const editorRail = node('nav', { className: 'editor-rail' }, shapePanelButton, componentPanelButton);
+        editorRail.setAttribute('aria-label', '编辑器面板');
+        const editorLayout = node('div', { className: 'editor-layout' }, editorRail,
+            node('div', { className: 'panel editor-frame' }, frame));
         const canShare = ordinaryUser && item.owner && has('diagram.share');
         const saveButton = button('保存', () => send({ action: 'invokeAction', actionName: 'save' }), canShare ? '' : 'primary');
         saveButton.disabled = true;
@@ -629,7 +727,7 @@ async function openEditor(id, back = 'diagrams') {
             try { message = JSON.parse(event.data); } catch { return; }
             if (!message) return;
             if (message.event === 'configure') {
-                send({ action: 'configure', config: { sidebarWidth: 216, defaultFonts: ['Arial', 'Microsoft YaHei', 'Georgia'],
+                send({ action: 'configure', config: { sidebarWidth: 246, defaultFonts: ['Arial', 'Microsoft YaHei', 'Georgia'],
                     hideMenus: ['file', 'extras', 'help'],
                     hideMenuItems: ['file', 'new', 'open', 'openRecent', 'saveAs', 'saveAndExit', 'publish', 'plugins', 'help',
                         'about', 'support', 'embed', 'configuration', 'extras', 'export', 'simpleExport', 'share',
@@ -641,6 +739,8 @@ async function openEditor(id, back = 'diagrams') {
                 clearTimeout(loadTimer);
                 ready = !message.error;
                 saveButton.disabled = !ready;
+                shapePanelButton.disabled = !ready;
+                componentPanelButton.disabled = !ready;
                 status.textContent = ready ? `已加载 v${version}` : '画布加载失败，请检查原始图文件。';
             } else if (message.event === 'autosave') {
                 revision++;
@@ -687,8 +787,7 @@ async function openEditor(id, back = 'diagrams') {
         }
         actions.push(saveButton);
         if (canShare) actions.push(button('分享', () => showShare(path), 'primary'));
-        main.replaceChildren(editorHeading(item.title, goBack, status, ...actions),
-            node('div', { className: 'panel editor-frame' }, frame));
+        main.replaceChildren(editorHeading(item.title, goBack, status, ...actions), editorLayout);
     } catch (error) {
         if (!signal.aborted) main.replaceChildren(editorHeading('无法打开流程图', button('返回列表', () => renderList(back), 'back-button')),
             node('p', { className: 'error', textContent: error.message }));
@@ -814,23 +913,91 @@ async function showShare(path, newLink) {
 }
 
 function fillNavigation() {
-    const links = [['diagrams', '我的图', () => renderList('diagrams')], ['trash', '回收站', () => renderList('trash')]];
-    if (ordinary()) links.splice(1, 0, ['folders', '文件夹', foldersPage], ['shared', '与我共享', () => renderList('shared')],
-        ['search', '全局搜索', () => renderList('search')]);
-    if (has('admin.metadata_view')) links.push(['metadata', '全站图文档', () => renderList('metadata')]);
-    if (has('admin.user_manage')) links.push(['accounts', '用户管理', accountsPage], ['roles', '角色与权限', rolesPage]);
-    if (has('admin.log_view')) links.push(['logs', '操作日志', logsPage]);
-    const icons = { diagrams: 'file', folders: 'folder', shared: 'share', search: 'search', trash: 'trash',
-        metadata: 'list', accounts: 'user', roles: 'roles', logs: 'clock' };
-    $('#new-diagram').hidden = !has('diagram.create');
-    $('#navigation').replaceChildren(...links.map(([kind, label, action]) => {
-        const control = button(label, () => { if (!confirmNavigation || confirmNavigation()) return action(); });
-        control.prepend(icon(icons[kind]));
+    const icons = { shared: 'share', search: 'search', trash: 'trash', metadata: 'list',
+        accounts: 'user', roles: 'roles', logs: 'clock' };
+    const navigation = $('#navigation');
+    const items = [];
+    const navigate = action => {
+        if (!confirmNavigation || confirmNavigation()) return action();
+    };
+
+    if (has('diagram.edit_own')) {
+        const recent = button('最近', () => navigate(() => renderList('diagrams')));
+        recent.prepend(icon('clock'));
+        recent.dataset.page = 'recent';
+        items.push(recent);
+        const tree = node('section', { className: 'sidebar-file-tree' });
+        const header = node('div', { className: 'tree-heading' });
+        const disclosure = button('', () => {
+            expandedFileTree = !expandedFileTree;
+            localStorage.setItem('cloneprocesson-file-tree-expanded', String(expandedFileTree));
+            fillNavigation();
+        }, 'tree-disclosure');
+        disclosure.setAttribute('aria-expanded', String(expandedFileTree));
+        disclosure.setAttribute('aria-label', expandedFileTree ? '收起我的文件' : '展开我的文件');
+        disclosure.append(node('span', { className: 'tree-caret' }));
+        const myFiles = button('我的文件', () => navigate(() => renderList('diagrams')), 'tree-label');
+        myFiles.prepend(icon('folder'));
+        myFiles.dataset.page = 'diagrams';
+        if (selected === 'diagrams' && (!selectedFolder || selectedFolder === 'root')) myFiles.setAttribute('aria-current', 'page');
+        header.append(disclosure, myFiles);
+        header.addEventListener('contextmenu', event => showFolderContextMenu(event));
+        tree.append(header);
+
+        if (expandedFileTree && ordinary()) {
+            if (!workspaceFolders.length) {
+                tree.append(node('p', { className: 'tree-empty', textContent: '暂无文件夹' }));
+            }
+            for (const folder of workspaceFolders) {
+                const row = node('div', { className: 'tree-folder-row' });
+                const entry = button(folder.name, () => navigate(() => renderList('diagrams', folder.id)), 'tree-folder');
+                entry.dataset.page = 'diagrams';
+                entry.dataset.folderId = folder.id;
+                entry.prepend(icon('folder'));
+                entry.title = folder.name;
+                if (selected === 'diagrams' && selectedFolder === folder.id) entry.setAttribute('aria-current', 'page');
+                const quickMenu = menu(`${folder.name}的文件夹操作`, [
+                    button('在此文件夹中新建流程图', () => createDiagram(folder.id)),
+                    button('重命名文件夹', () => editFolder(folder)),
+                    button('删除文件夹', async () => {
+                        if (!confirm(`删除“${folder.name}”？其中的流程图将移到根目录。`)) return;
+                        await request(`/folders/${folder.id}`, { method: 'DELETE' });
+                        await refreshFolders();
+                        renderList('diagrams');
+                    }, 'danger')
+                ], true);
+                row.append(entry, quickMenu);
+                row.addEventListener('contextmenu', event => showFolderContextMenu(event, folder));
+                tree.append(row);
+            }
+        }
+        items.push(tree);
+    }
+
+    const links = [];
+    if (ordinary()) links.push(['shared', '与我共享', () => renderList('shared'), 'share'],
+        ['search', '全局搜索', () => renderList('search'), 'search']);
+    if (links.length) items.push(node('div', { className: 'sidebar-divider' }));
+    items.push(node('div', { className: 'sidebar-divider' }));
+    links.push(['trash', '回收站', () => renderList('trash'), 'trash']);
+    if (has('admin.metadata_view') || has('admin.user_manage') || has('admin.log_view'))
+        items.push(node('div', { className: 'sidebar-divider' }));
+    if (has('admin.metadata_view')) links.push(['metadata', '全站图文档', () => renderList('metadata'), 'list']);
+    if (has('admin.user_manage')) links.push(['accounts', '用户管理', accountsPage, 'user'], ['roles', '角色与权限', rolesPage, 'roles']);
+    if (has('admin.log_view')) links.push(['logs', '操作日志', logsPage, 'clock']);
+    for (const [kind, label, action, iconName] of links) {
+        const control = button(label, () => navigate(action));
+        control.prepend(icon(icons[iconName] ?? iconName));
         if (['metadata', 'accounts', 'roles', 'logs'].includes(kind)) control.classList.add('admin-nav');
         control.dataset.page = kind;
         if (kind === selected) control.setAttribute('aria-current', 'page');
-        return control;
-    }));
+        items.push(control);
+    }
+    navigation.replaceChildren(...items);
+    $('#sidebar-create').hidden = !has('diagram.create');
+    const createFolder = $('#new-folder');
+    createFolder.hidden = !ordinary();
+    $('#import-diagram').hidden = !ordinary();
 }
 
 async function start() {
@@ -841,6 +1008,8 @@ async function start() {
     if (!session.user) return;
     $('#account').textContent = session.user;
     $('#avatar').textContent = Array.from(session.user)[0].toLocaleUpperCase();
+    expandedFileTree = localStorage.getItem('cloneprocess-file-tree-expanded') !== 'false';
+    if (ordinary()) await refreshFolders();
     fillNavigation();
     renderList('diagrams');
 }
@@ -860,6 +1029,9 @@ $('#login-form').addEventListener('submit', async event => {
     finally { submit.disabled = false; }
 });
 $('#new-diagram').addEventListener('click', () => createDiagram().catch(error => notify(error.message)));
+$('#new-diagram-menu').addEventListener('click', () => createDiagram().catch(error => notify(error.message)));
+$('#new-folder').addEventListener('click', () => editFolder());
+$('#import-diagram').addEventListener('click', importDiagram);
 $('#logout').addEventListener('click', async () => {
     try {
         if (confirmNavigation && !confirmNavigation()) return;

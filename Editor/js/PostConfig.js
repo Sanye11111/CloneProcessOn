@@ -13,15 +13,17 @@ hostStyles.href = '/host.css';
 document.head.appendChild(hostStyles);
 
 if (urlParams.embed === '1' && urlParams.ui === 'kennedy') {
-    EditorUi.prototype.isScratchpadEnabled = () => false;
+    const getLibraryTitle = StorageLibrary.prototype.getTitle;
+    StorageLibrary.prototype.getTitle = function () {
+        return this.title === '.scratchpad' ? '我的组件' : getLibraryTitle.apply(this, arguments);
+    };
     const initialize = EditorUi.prototype.init;
     EditorUi.prototype.init = function () {
         const result = initialize.apply(this, arguments);
         const openPanels = () => {
             this.removeListener(openPanels);
-            if (innerWidth < 1024) return;
+            if (innerWidth < 800) return;
             if (!this.isShapesPanelVisible()) this.toggleShapesPanel(true, true);
-            if (!this.isFormatPanelVisible()) this.toggleFormatPanel(true);
         };
         this.addListener('embedLoaded', openPanels);
         return result;
