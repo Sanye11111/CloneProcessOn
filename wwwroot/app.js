@@ -15,6 +15,7 @@ let fileView = localStorage.getItem('cloneprocess-file-view') || 'grid';
 let workspaceFolders = [];
 let expandedFileTree = true;
 let selectedFolder = null;
+const selectedDiagramIds = new Set();
 const workspaceTools = $('#workspace-tools');
 
 function node(tag, options = {}, ...children) {
@@ -55,7 +56,7 @@ function showFolderContextMenu(event, folder = null) {
     document.querySelector('#folder-context-menu')?.remove();
     const entries = [
         button(folder ? '在此文件夹中新建流程图' : '新建流程图', () => createDiagram(folder?.id ?? null)),
-        ...(!folder && ordinary() ? [
+        ...(!folder && has('diagram.edit_own') ? [
             button('新建文件夹', () => editFolder()),
             button('管理文件夹', () => foldersPage())
         ] : []),
@@ -228,11 +229,33 @@ function fileCard(item, heading, actions, trash) {
     cover.setAttribute('aria-hidden', 'true');
     if (!trash && item.id) cover.dataset.diagramId = item.id;
     if (!trash && heading instanceof HTMLButtonElement) heading.prepend(cover);
-    return node('article', { className: 'file-card' },
+    const card = node('article', { className: 'file-card' },
         ...((trash || !(heading instanceof HTMLButtonElement)) ? [cover] : []),
         node('div', { className: 'file-card-info' }, heading,
             node('span', { className: 'muted', textContent: stamp(trash ? item.deletedAt : item.updatedAt) })),
         ...(actions ? [actions] : []));
+    if (!trash && item.owner && item.canEdit) {
+        const selected = selectedDiagramIds.has(item.id);
+        const select = button('', () => {
+            if (selectedDiagramIds.has(item.id)) selectedDiagramIds.delete(item.id);
+            else selectedDiagramIds.add(item.id);
+            const checked = selectedDiagramIds.has(item.id);
+            select.setAttribute('aria-pressed', String(checked));
+            select.setAttribute('aria-label', `${checked ? '取消选择' : '选择'}${item.title}`);
+            card.setAttribute('aria-selected', String(checked));
+        }, 'card-select');
+        select.setAttribute('aria-pressed', String(selected));
+        select.setAttribute('aria-label', `${selected ? '取消选择' : '选择'}${item.title}`);
+        select.append(node('span', { className: 'card-checkmark', textContent: '✓' }));
+        const quickExport = button('ϟ', () => openEditor(item.id, 'diagrams', 'png'), 'card-quick-export');
+        quickExport.title = '快速导出 PNG';
+        quickExport.setAttribute('aria-label', '快速导出 PNG');
+        card.setAttribute('aria-selected', String(selected));
+        card.append(node('div', { className: 'card-hover-tools' }, select, quickExport));
+        card.addEventListener('pointerenter', () => card.classList.add('is-hovered'));
+        card.addEventListener('pointerleave', () => card.classList.remove('is-hovered'));
+    }
+    return card;
 }
 
 function renderList(kind, folderId = null) {
@@ -246,7 +269,8 @@ function renderList(kind, folderId = null) {
     const organizing = !metadata && !trash && !shared && ordinary();
     const myFiles = kind === 'diagrams';
     const query = $('#workspace-query');
-    query.placeholder = metadata ? '搜索图文档' : '搜索我的文件';
+    query.placeholder = metadata ? '搜索图文档' : '搜索文件/协作文件、文件夹，支持全文检索';
+    query.setAttribute('aria-label', query.placeholder);
     const order = picker('排序', [['updated', '最近更新'], ['title', '按标题']]);
     order.value = localStorage.getItem('cloneprocess-file-sort') || 'updated';
     order.addEventListener('change', () => {
@@ -300,7 +324,7 @@ function renderList(kind, folderId = null) {
     pageHeading.lastElementChild.append(workspaceTools);
     const breadcrumb = selectedFolder && selectedFolder !== 'root'
         ? workspaceFolders.find(folder => folder.id === selectedFolder)?.name ?? '文件'
-        : trash ? '回收站' : shared ? '协作' : global ? '搜索结果' : '文件';
+        : trash ? '回收站' : shared ? '共享' : global ? '搜索结果' : '文件';
     main.replaceChildren(pageHeading, node('div', { className: 'workspace-breadcrumb', textContent: breadcrumb }), content);
     let revision = 0;
     let loaded;
@@ -336,6 +360,10 @@ function renderList(kind, folderId = null) {
                     rowActions.push(button('彻底删除', () => deletePermanently(item, () => load(result.page)), 'danger'));
                 }
                 if (!trash) {
+                    if (item.owner && item.canEdit) rowActions.push(
+                        button('导出 PNG', () => openEditor(item.id, kind, 'png')),
+                        button('导出 SVG', () => openEditor(item.id, kind, 'svg')),
+                        node('a', { href: `/api/diagrams/${item.id}/content?download=true`, textContent: '下载 .drawio' }));
                     if (item.owner && ordinary() && item.canEdit) rowActions.push(
                         button('重命名', () => renameDiagram(item, () => load(result.page))),
                         button('移动', () => moveDiagram(item, () => load(result.page))));
@@ -401,7 +429,7 @@ async function folderPicker(selectedId = '') {
 
 async function createDiagram(folderId = null) {
     const fields = [node('label', {}, '流程图标题', titleInput(''))];
-    if (ordinary()) fields.push(await folderPicker(folderId ?? ''));
+    if (has('diagram.edit_own')) fields.push(await folderPicker(folderId ?? ''));
     formDialog('新建流程图', fields, '创建并编辑', async form => {
         const item = await data('/diagrams', { method: 'POST', json: { title: form.get('title'), folderId: form.get('folderId') || null } });
         modal.close();
@@ -431,14 +459,17 @@ function deletePermanently(item, refresh) {
 }
 
 async function refreshFolders() {
-    workspaceFolders = ordinary() ? await data('/folders') : [];
+    workspaceFolders = has('diagram.edit_own') ? await data('/folders') : [];
     fillNavigation();
     return workspaceFolders;
 }
 
 function editFolder(folder = null) {
     const field = node('input', { name: 'name', required: true, maxLength: 100, value: folder?.name ?? '' });
-    formDialog(folder ? '重命名文件夹' : '新建文件夹', [node('label', {}, '文件夹名称', field)], '保存', async form => {
+    formDialog(folder ? '重命名文件夹' : '新建文件夹', [
+        node('p', { className: 'muted form-hint', textContent: '文件夹用于归类流程图，可从左侧文件树筛选，也可将流程图移动到文件夹。' }),
+        node('label', {}, '文件夹名称', field)
+    ], '保存', async form => {
         await request(folder ? `/folders/${folder.id}` : '/folders',
             { method: folder ? 'PUT' : 'POST', json: Object.fromEntries(form) });
         await refreshFolders();
@@ -619,7 +650,8 @@ function logsPage() {
         '暂无匹配的操作记录。', [from, to]);
 }
 
-async function openEditor(id, back = 'diagrams') {
+async function openEditor(id, back = 'diagrams', exportFormat = null) {
+    const returnAfterExport = Boolean(exportFormat);
     const signal = page(back);
     shell.classList.add('editing');
     const path = `/diagrams/${id}`;
@@ -648,6 +680,7 @@ async function openEditor(id, back = 'diagrams') {
         let busy = false;
         let ready = false;
         let modified = false;
+        let exportWhenReady = exportFormat;
         let revision = 0;
         confirmNavigation = () => !modified || confirm('未保存的修改将丢失。确定离开？');
         const beforeUnload = event => {
@@ -671,7 +704,7 @@ async function openEditor(id, back = 'diagrams') {
             return control;
         };
         const shapePanelButton = panelButton('图形库', 'toggleShapes', 'shapes');
-        const componentPanelButton = panelButton('我的组件', 'scratchpad', 'components');
+        const componentPanelButton = panelButton('我的组件', 'cpoComponentsPanel', 'components');
         const editorRail = node('nav', { className: 'editor-rail' }, shapePanelButton, componentPanelButton);
         editorRail.setAttribute('aria-label', '编辑器面板');
         const editorLayout = node('div', { className: 'editor-layout' }, editorRail,
@@ -742,6 +775,11 @@ async function openEditor(id, back = 'diagrams') {
                 shapePanelButton.disabled = !ready;
                 componentPanelButton.disabled = !ready;
                 status.textContent = ready ? `已加载 v${version}` : '画布加载失败，请检查原始图文件。';
+                if (ready && exportWhenReady) {
+                    const format = exportWhenReady;
+                    exportWhenReady = null;
+                    send({ action: 'export', format, spin: '正在导出…' });
+                }
             } else if (message.event === 'autosave') {
                 revision++;
                 modified = true;
@@ -760,6 +798,7 @@ async function openEditor(id, back = 'diagrams') {
                 document.body.append(link);
                 link.click();
                 link.remove();
+                if (returnAfterExport) window.setTimeout(() => renderList(back), 180);
             }
         }
         window.addEventListener('message', receive);
@@ -775,9 +814,13 @@ async function openEditor(id, back = 'diagrams') {
         }, 'back-button');
         const actions = [];
         if (ordinaryUser) {
-            actions.push(button('版本', () => showHistory(path, () => version, modified && !busy, reload)),
-                menu('导出', [exportButton('png'), exportButton('svg'),
-                    node('a', { href: `/api${path}/content?download=true`, textContent: '下载 .drawio' })]));
+            actions.push(button('版本', () => showHistory(path, () => version, modified && !busy, reload)));
+        }
+        if (item.canEdit) {
+            actions.push(menu('导出', [exportButton('png'), exportButton('svg'),
+                ...(ordinaryUser ? [node('a', { href: `/api${path}/content?download=true`, textContent: '下载 .drawio' })] : [])]));
+        }
+        if (ordinaryUser) {
             const more = [];
             if (has('diagram.create')) more.push(button('另存副本', () => copyDiagram(path, item)));
             if (item.owner && has('diagram.transfer')) more.push(button('转交所有权', () => {
@@ -944,7 +987,7 @@ function fillNavigation() {
         header.addEventListener('contextmenu', event => showFolderContextMenu(event));
         tree.append(header);
 
-        if (expandedFileTree && ordinary()) {
+        if (expandedFileTree && has('diagram.edit_own')) {
             if (!workspaceFolders.length) {
                 tree.append(node('p', { className: 'tree-empty', textContent: '暂无文件夹' }));
             }
@@ -996,7 +1039,7 @@ function fillNavigation() {
     navigation.replaceChildren(...items);
     $('#sidebar-create').hidden = !has('diagram.create');
     const createFolder = $('#new-folder');
-    createFolder.hidden = !ordinary();
+    createFolder.hidden = !has('diagram.edit_own');
     $('#import-diagram').hidden = !ordinary();
 }
 
@@ -1009,7 +1052,7 @@ async function start() {
     $('#account').textContent = session.user;
     $('#avatar').textContent = Array.from(session.user)[0].toLocaleUpperCase();
     expandedFileTree = localStorage.getItem('cloneprocess-file-tree-expanded') !== 'false';
-    if (ordinary()) await refreshFolders();
+    if (has('diagram.edit_own')) await refreshFolders();
     fillNavigation();
     renderList('diagrams');
 }

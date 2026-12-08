@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -86,6 +86,10 @@ try {
     const guest = client();
     await guest.req('/api/diagrams', 401);
     await admin.login('admin', pass);
+    const adminFolder = await (await admin.req('/api/folders', 200, 'POST', { name: '管理员文件夹权限验证' })).json();
+    assert.equal(adminFolder.name, '管理员文件夹权限验证');
+    assert((await (await admin.req('/api/folders', 200)).json()).some(folder => folder.id === adminFolder.id));
+    await admin.req(`/api/folders/${adminFolder.id}`, 204, 'DELETE');
     await admin.req('/api/admin/users', 204, 'POST', { name, password: pass });
     await user.login(name, pass);
     const second = client();
@@ -215,6 +219,8 @@ try {
     await until(() => evalJs(`document.querySelector('#login')?.hidden === false`), 'login UI');
     await evalJs(`(() => { const f=document.querySelector('#login-form'); f.elements.namedItem("name").value=${JSON.stringify(name)}; f.elements.namedItem("password").value=${JSON.stringify(pass)}; f.requestSubmit(); })()`);
     await until(() => evalJs(`document.querySelector('.file-grid')?.textContent.includes('初版验证流程')`), 'diagram card UI');
+    assert(await evalJs(`document.querySelector('#workspace-query').placeholder === '搜索文件/协作文件、文件夹，支持全文检索'`));
+    assert(await evalJs(`document.querySelector('.file-card .card-hover-tools .card-quick-export') !== null`));
     await evalJs(`document.querySelector('[aria-label="切换视图"]').click()`);
     await evalJs(`Array.from(document.querySelectorAll('.layout-menu button')).find(b => b.textContent.includes('列表视图')).click()`);
     await until(() => evalJs(`document.querySelector('#main table')?.textContent.includes('初版验证流程')`), 'diagram list UI');
@@ -225,6 +231,14 @@ try {
     await until(() => evalJs(`Boolean(document.querySelector('.file-grid .file-card'))`), 'card view');
     await until(() => evalJs(`document.querySelectorAll('.file-cover iframe').length > 0`), 'diagram card previews');
     await sleep(900);
+    const cardExportsBefore = readdirSync(downloads).filter(file => file.endsWith('.png')).length;
+    await evalJs(`(() => { const card=Array.from(document.querySelectorAll('.file-card')).find(element=>element.textContent.includes('初版验证流程')); card.dispatchEvent(new PointerEvent('pointerenter')); })()`);
+    assert(await evalJs(`document.querySelector('.file-card.is-hovered .card-hover-tools') !== null`));
+    assert(await evalJs(`getComputedStyle(document.querySelector('.file-card.is-hovered .file-name')).transform !== 'none'`));
+    await evalJs(`Array.from(document.querySelectorAll('.file-card')).find(card=>card.textContent.includes('初版验证流程')).querySelector('.card-quick-export').click()`);
+    await until(() => readdirSync(downloads).filter(file => file.endsWith('.png')).length > cardExportsBefore, 'card quick PNG export');
+    await until(() => evalJs(`document.querySelector('.file-grid')?.textContent.includes('初版验证流程')`), 'return after card quick export');
+    for (const file of readdirSync(downloads).filter(file => file.endsWith('.png'))) unlinkSync(resolve(downloads, file));
     await screenshot('workspace-grid.png');
     await evalJs(`Array.from(document.querySelectorAll('.file-card')).find(card => card.textContent.includes('初版验证流程')).querySelector('summary').click()`);
     assert(await evalJs(`Boolean(document.querySelector('.file-card .menu[open]'))`));
@@ -243,15 +257,18 @@ try {
         return reply.result.value;
     }
     assert(await evalJs(`document.querySelectorAll('.editor-rail button').length === 2`));
+    assert(await evalFrame(`document.querySelectorAll('.cpo-panel-tabs button').length === 2`));
+    assert(await evalFrame(`Array.from(document.querySelectorAll('.cpo-panel-tabs button')).some(button => button.textContent === '图形库')`));
+    assert(await evalFrame(`Array.from(document.querySelectorAll('.cpo-panel-tabs button')).some(button => button.textContent === '我的组件')`));
     await evalJs(`document.querySelector('.editor-rail [aria-label="图形库"]').click()`);
     await until(() => evalFrame(`document.querySelector('.geSidebarContainer:not(.geFormatContainer)').getBoundingClientRect().right < 10`), 'shape library collapse');
     await evalJs(`document.querySelector('.editor-rail [aria-label="图形库"]').click()`);
     await until(() => evalFrame(`document.querySelector('.geSidebarContainer:not(.geFormatContainer)').getBoundingClientRect().right > 100`), 'shape library restore');
-    assert(await evalFrame(`document.querySelector('.geSidebarContainer:not(.geFormatContainer)').textContent.includes('我的组件')`));
+    assert(await evalFrame(`document.querySelector('.cpo-panel-tabs button[aria-pressed="true"]')?.textContent === '图形库'`));
     await evalJs(`document.querySelector('.editor-rail [aria-label="我的组件"]').click()`);
-    await until(() => evalFrame(`!document.querySelector('.geSidebarContainer:not(.geFormatContainer)').textContent.includes('我的组件')`), 'my components panel close');
+    await until(() => evalFrame(`document.querySelector('.cpo-panel-tabs button[aria-pressed="true"]')?.textContent === '我的组件'`), 'my components panel');
     await evalJs(`document.querySelector('.editor-rail [aria-label="我的组件"]').click()`);
-    await until(() => evalFrame(`document.querySelector('.geSidebarContainer:not(.geFormatContainer)').textContent.includes('我的组件')`), 'my components panel');
+    await until(() => evalFrame(`document.querySelector('.cpo-panel-tabs button[aria-pressed="true"]')?.textContent === '图形库'`), 'shape panel restore');
     const shape = await until(async () => {
         const reply = await cdp('Runtime.evaluate', { returnByValue: true, expression: `(() => {
             const sidebar = document.querySelector('.geSidebarContainer:not(.geFormatContainer)');
@@ -291,10 +308,17 @@ try {
     await sleep(1100); await screenshot('editor.png');
     await evalJs(`Array.from(document.querySelectorAll('button')).find(b => b.textContent === '保存').click()`);
     await until(() => evalJs(`document.querySelector('.editor-top')?.textContent.includes('已保存 v24')`), 'draw.io save');
+    for (const file of readdirSync(downloads).filter(file => /\.(png|svg)$/i.test(file))) unlinkSync(resolve(downloads, file));
     for (const format of ['PNG', 'SVG']) {
         await evalJs(`Array.from(document.querySelectorAll('.editor-actions summary')).find(summary => summary.textContent === '导出').click()`);
         await evalJs(`Array.from(document.querySelectorAll('button')).find(b => b.textContent === '导出 ${format}').click()`);
-        await until(() => readdirSync(downloads).some(file => file.endsWith('.' + format.toLowerCase())), format + ' browser download');
+        try {
+            await until(() => readdirSync(downloads).some(file => file.endsWith('.' + format.toLowerCase())),
+                format + ' browser download');
+        } catch (error) {
+            const status = await evalJs(`({toast:document.querySelector('#toast')?.textContent, editor:document.querySelector('.editor-top')?.textContent, exports:Array.from(document.querySelectorAll('.editor-actions summary')).map(x=>x.textContent)})`);
+            throw new Error(`${error.message}. Browser status ${JSON.stringify(status)}`);
+        }
     }
     const files = readdirSync(downloads);
     assert.equal(readFileSync(resolve(downloads, files.find(file => file.endsWith('.png')))).subarray(1, 4).toString(), 'PNG');

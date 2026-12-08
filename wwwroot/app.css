@@ -40,6 +40,9 @@ button:not(:disabled):hover, .button:hover { border-color: #c5dbf8; background: 
 .header-search { flex-wrap: nowrap; flex: 0 1 400px; min-width: 0; }
 .header-search .search-field { flex: 1 1 0; width: 0; min-width: 0; }
 .header-search .search-field input { width: 100%; background: #f7f9fc; border-color: transparent; }
+.header-search .search-field input { transition: box-shadow .12s ease, background-color .12s ease; }
+.header-search .search-field input:hover { background: #fff; box-shadow: 0 0 0 2px #e7f1ff; }
+.header-search .search-field input:focus { background: #fff; box-shadow: 0 0 0 3px #d9eaff; }
 .header-search > .icon-button { flex: 0 0 34px; }
 .workspace-tools { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; }
 .workspace-tools .menu-items { min-width: 156px; }
@@ -141,8 +144,17 @@ button.file-name:not(:disabled):hover { color: var(--accent-hover); background: 
 .file-grid { display: grid; grid-template-columns: repeat(auto-fill, 162px); align-items: start; gap: 23px 19px; padding: 0 0 20px; }
 .file-card { position: relative; width: 162px; min-width: 0; border: 0; background: transparent; }
 .file-card:hover, .file-card:focus-within { border-color: transparent; }
+.file-card[aria-selected=true] .file-cover { border-color: #1677ed; box-shadow: 0 0 0 1px #1677ed; }
 .file-card > .menu { position: absolute; top: 7px; right: 7px; z-index: 1; opacity: 0; }
 .file-card:hover > .menu, .file-card:focus-within > .menu { opacity: 1; }
+.card-hover-tools { position: absolute; top: 7px; left: 7px; right: 37px; z-index: 2; display: flex; gap: 6px; opacity: 0; transform: scale(.94); transform-origin: top left; transition: opacity .12s ease, transform .12s ease; }
+.file-card:hover .card-hover-tools, .file-card.is-hovered .card-hover-tools, .file-card:focus-within .card-hover-tools { opacity: 1; transform: scale(1); }
+.card-hover-tools button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 4px; background: #fff; color: #556273; box-shadow: 0 1px 4px #182a401f; }
+.card-hover-tools .card-quick-export { margin-left: auto; color: #fff; background: #9ea7b3; font-size: 17px; }
+.card-checkmark { display: grid; place-items: center; width: 15px; height: 15px; border: 1px solid #aab4c1; border-radius: 3px; color: transparent; font-size: 11px; }
+.card-select[aria-pressed=true] .card-checkmark { border-color: #1677ed; background: #1677ed; color: #fff; }
+.file-name { transition: transform .14s ease, color .14s ease; transform-origin: left center; }
+.file-card:hover .file-name, .file-card.is-hovered .file-name { transform: scale(1.035); }
 .file-card-info { display: grid; gap: 3px; min-width: 0; padding: 4px 1px; }
 .file-card-info .muted { font-size: 12px; }
 .file-cover { display: grid; place-items: center; width: 162px; height: 162px; overflow: hidden; border: 1px solid #e3e6eb; border-radius: 5px; background: #fff; box-shadow: 0 1px 2px #1b2c4d0c; }

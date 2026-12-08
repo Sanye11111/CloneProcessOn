@@ -49,7 +49,6 @@ public static class DiagramEndpoints
         {
             var title = ValidTitle(input.Title);
             if (title is null) return InvalidTitle();
-            if (input.FolderId.HasValue && !ctx.User.IsInRole(Roles.User)) return Results.Forbid();
             var d = await service.Create(UserId(ctx.User), title, null, ct, input.FolderId);
             if (d is null) return MissingFolder();
             ctx.Items["AuditTarget"] = d.Id;

@@ -4,10 +4,15 @@ a[href^="https://github.com/jgraph/drawio"],
 
 .geEditor > .geMenubarContainer,
 .geEditor > .geToolbarContainer { background: #fff !important; border-color: #e6ecf4 !important; }
-.geEditor > .geMenubarContainer { min-height: 38px; border-bottom: 1px solid #e6ecf4 !important; }
+.geEditor > .geMenubarContainer { min-height: 38px; padding-left: 14px !important; border-bottom: 1px solid #e6ecf4 !important; }
+.geEditor > .geMenubarContainer .geMenubar { display: flex; align-items: center; gap: 3px; height: 38px; }
+.geEditor > .geMenubarContainer .geMenubar > * { padding: 7px 9px !important; border-radius: 4px; color: #2f3b4c !important; font-size: 13px; }
 .geEditor > .geToolbarContainer { min-height: 42px; padding-left: 12px !important; }
 .geEditor > .geSidebarContainer { background-color: #fff !important; border-color: #e6ecf4 !important; font-family: Inter, "Microsoft YaHei UI", "PingFang SC", sans-serif; }
 .geEditor > .geSidebarContainer:not(.geFormatContainer) { width: 246px; }
+.geEditor > .geSidebarContainer:not(.geFormatContainer) > .cpo-panel-tabs { position: sticky; top: 0; z-index: 4; display: flex; gap: 0; min-height: 43px; padding: 0 12px; border-bottom: 1px solid #e8ebf0; background: #fff; }
+.geEditor > .geSidebarContainer:not(.geFormatContainer) > .cpo-panel-tabs button { min-width: 62px; padding: 0 8px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: #647184; background: transparent; font: 13px/1.2 Inter, "Microsoft YaHei UI", "PingFang SC", sans-serif; }
+.geEditor > .geSidebarContainer:not(.geFormatContainer) > .cpo-panel-tabs button[aria-pressed=true] { border-bottom-color: #1677ed; color: #1677ed; font-weight: 600; }
 .geEditor > .geSidebarContainer .geTitle { color: #25364c; font-weight: 600; }
 .geEditor > .geSidebarContainer button:hover,
 .geEditor > .geToolbarContainer button:hover,

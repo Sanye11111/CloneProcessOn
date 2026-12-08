@@ -9,7 +9,7 @@ public static class FolderEndpoints
 {
     public static void Map(RouteGroupBuilder api)
     {
-        var folders = api.MapGroup("/folders").RequireAuthorization(p => p.RequireRole(Roles.User));
+        var folders = api.MapGroup("/folders").RequireAuthorization("diagram.edit_own");
         folders.MapGet("", async (HttpContext ctx, FlowDb db, CancellationToken ct) =>
             Results.Ok(await db.Folders.Where(f => f.OwnerId == UserId(ctx.User)).OrderBy(f => f.Name)
                 .Select(f => new { f.Id, f.Name }).ToListAsync(ct)));
