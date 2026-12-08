@@ -13,6 +13,18 @@ hostStyles.href = '/host.css';
 document.head.appendChild(hostStyles);
 
 if (urlParams.embed === '1' && urlParams.ui === 'kennedy') {
+    mxResources.parse('canvas=画布');
+    Menus.prototype.defaultMenuItems = ['file', 'edit', 'select', 'view', 'insert', 'canvas', 'arrange'];
+    const initializeMenus = Menus.prototype.init;
+    Menus.prototype.init = function () {
+        initializeMenus.apply(this, arguments);
+        this.put('select', new Menu(mxUtils.bind(this, function (menu, parent) {
+            this.addMenuItems(menu, ['selectAll', 'selectVertices', 'selectEdges', 'selectNone', '-', 'lockUnlock'], parent);
+        })));
+        this.put('canvas', new Menu(mxUtils.bind(this, function (menu, parent) {
+            this.addMenuItems(menu, ['pageView', 'pageScale', 'grid', 'guides', 'connectionArrows', 'connectionPoints', '-', 'pageSetup'], parent);
+        })));
+    };
     const getLibraryTitle = StorageLibrary.prototype.getTitle;
     StorageLibrary.prototype.getTitle = function () {
         return this.title === '.scratchpad' ? '我的组件' : getLibraryTitle.apply(this, arguments);

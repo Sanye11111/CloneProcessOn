@@ -260,6 +260,7 @@ try {
     assert(await evalFrame(`document.querySelectorAll('.cpo-panel-tabs button').length === 2`));
     assert(await evalFrame(`Array.from(document.querySelectorAll('.cpo-panel-tabs button')).some(button => button.textContent === '图形库')`));
     assert(await evalFrame(`Array.from(document.querySelectorAll('.cpo-panel-tabs button')).some(button => button.textContent === '我的组件')`));
+    assert(await evalFrame(`Array.from(document.querySelectorAll('.geMenubar')).some(menu=>menu.textContent.trim()==='文件编辑选择查看插入画布排列')`));
     await evalJs(`document.querySelector('.editor-rail [aria-label="图形库"]').click()`);
     await until(() => evalFrame(`document.querySelector('.geSidebarContainer:not(.geFormatContainer)').getBoundingClientRect().right < 10`), 'shape library collapse');
     await evalJs(`document.querySelector('.editor-rail [aria-label="图形库"]').click()`);

@@ -761,8 +761,8 @@ async function openEditor(id, back = 'diagrams', exportFormat = null) {
             if (!message) return;
             if (message.event === 'configure') {
                 send({ action: 'configure', config: { sidebarWidth: 246, defaultFonts: ['Arial', 'Microsoft YaHei', 'Georgia'],
-                    hideMenus: ['file', 'extras', 'help'],
-                    hideMenuItems: ['file', 'new', 'open', 'openRecent', 'saveAs', 'saveAndExit', 'publish', 'plugins', 'help',
+                    hideMenus: ['extras', 'help'],
+                    hideMenuItems: ['new', 'open', 'openRecent', 'save', 'saveAs', 'saveAndExit', 'publish', 'plugins', 'help',
                         'about', 'support', 'embed', 'configuration', 'extras', 'export', 'simpleExport', 'share',
                         'newLibrary', 'openLibraryFrom', 'comments', 'generate', 'fromText', 'plantUml', 'formatSql',
                         'csv', 'mermaid', 'insertTemplate', 'insertLink', 'editLink', 'openLink', 'insertImage'] } });
@@ -807,7 +807,7 @@ async function openEditor(id, back = 'diagrams', exportFormat = null) {
             window.removeEventListener('message', receive);
             window.removeEventListener('beforeunload', beforeUnload);
         };
-        frame.src = `${editorOrigin}/index.html?embed=1&proto=json&configure=1&lang=zh&offline=1&stealth=1&noFileMenu=1&noExitBtn=1&noSaveBtn=1&saveAndExit=0&ui=kennedy&dark=0`;
+        frame.src = `${editorOrigin}/index.html?embed=1&proto=json&configure=1&lang=zh&offline=1&stealth=1&noExitBtn=1&noSaveBtn=1&saveAndExit=0&ui=kennedy&dark=0`;
         loadTimer = setTimeout(() => { status.textContent = '编辑器启动超时，请返回列表后重试。'; }, 15000);
         const goBack = button('返回列表', () => {
             if (!modified || confirm('未保存的修改将丢失。返回列表？')) renderList(back);
