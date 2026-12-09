@@ -144,6 +144,10 @@ tbody tr:hover { background: #f6f9fd; }
 .clear-trash:hover { color: #0764d5; background: transparent !important; }
 .list-title-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .list-title-cell > .file-name { flex: 1; }
+.selection-toolbar { display: flex; align-items: center; gap: 10px; margin: -4px 0 14px; padding: 9px 12px; border: 1px solid #d9e8fa; border-radius: 4px; background: #f5f9ff; color: #405570; }
+.selection-toolbar[hidden] { display: none; }
+.selection-toolbar > span { margin-right: auto; }
+.selection-toolbar .danger { color: #bd323e; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .empty { padding: 70px 20px; text-align: center; color: var(--muted); }
 .menu { position: relative; display: inline-block; }

@@ -84,6 +84,7 @@ try {
     const admin = client();
     const user = client();
     const guest = client();
+    const otherOwner = client();
     await guest.req('/api/diagrams', 401);
     await admin.login('admin', pass);
     const adminFolder = await (await admin.req('/api/folders', 200, 'POST', { name: '管理员文件夹权限验证' })).json();
@@ -91,7 +92,10 @@ try {
     assert((await (await admin.req('/api/folders', 200)).json()).some(folder => folder.id === adminFolder.id));
     await admin.req(`/api/folders/${adminFolder.id}`, 204, 'DELETE');
     await admin.req('/api/admin/users', 204, 'POST', { name, password: pass });
+    const otherOwnerName = `verify-${randomUUID().slice(0, 8)}`;
+    await admin.req('/api/admin/users', 204, 'POST', { name: otherOwnerName, password: pass });
     await user.login(name, pass);
+    await otherOwner.login(otherOwnerName, pass);
     const second = client();
     await second.login(name, pass);
     const created = await (await user.req('/api/diagrams', 200, 'POST', { title: '初版验证流程' })).json();
@@ -101,6 +105,17 @@ try {
     assert.deepEqual(favorites.items.map(item => [item.id, item.isFavorite]), [[created.id, true]]);
     await user.req(`${path}/favorite`, 204, 'DELETE');
     assert.equal((await (await user.req('/api/diagrams?scope=favorites', 200)).json()).total, 0);
+    const foreignDiagram = await (await otherOwner.req('/api/diagrams', 200, 'POST', { title: '其他用户保留分享的流程图' })).json();
+    const foreignShare = await (await otherOwner.req(`/api/diagrams/${foreignDiagram.id}/share`, 200, 'POST', { hours: 1 })).json();
+    const bulkItems = await Promise.all(['批量删除甲', '批量删除乙'].map(async title =>
+        (await user.req('/api/diagrams', 200, 'POST', { title })).json()));
+    const ownedShare = await (await user.req(`/api/diagrams/${bulkItems[0].id}/share`, 200, 'POST', { hours: 1 })).json();
+    const bulkResult = await (await user.req('/api/diagrams/bulk-trash', 200, 'POST',
+        { ids: [...bulkItems.map(item => item.id), foreignDiagram.id] })).json();
+    assert.equal(bulkResult.moved, 2);
+    assert.equal((await (await user.req('/api/diagrams?trash=true', 200)).json()).total, 2);
+    await guest.req(ownedShare.path, 404);
+    await guest.req(foreignShare.path, 200);
     const metadata = await (await admin.req('/api/admin/metadata?q=' + encodeURIComponent('初版验证流程'), 200)).json();
     assert(metadata.items.every(item => !('xml' in item) && !('content' in item)));
     const parallel = await Promise.all([
@@ -243,8 +258,9 @@ try {
     assert(await evalJs(`document.querySelector('#workspace-query').placeholder === '搜索文件/协作文件、文件夹，支持全文检索'`));
     assert(await evalJs(`document.querySelector('.file-card .card-hover-tools .card-quick-export') !== null`));
     await evalJs(`Array.from(document.querySelectorAll('#navigation button')).find(button=>button.textContent==='回收站').click()`);
-    await until(() => evalJs(`document.querySelector('.trash-empty .icon-trash') !== null`), 'trash empty illustration');
     assert(await evalJs(`Array.from(document.querySelectorAll('.page-head button')).some(button=>button.textContent==='清空回收站')`));
+    await evalJs(`window.confirm=()=>true; Array.from(document.querySelectorAll('.page-head button')).find(button=>button.textContent==='清空回收站').click()`);
+    await until(() => evalJs(`document.querySelector('.trash-empty .icon-trash') !== null`), 'trash empty illustration after clear');
     await evalJs(`Array.from(document.querySelectorAll('#navigation button')).find(button=>button.textContent==='我的文件').click()`);
     await until(() => evalJs(`document.querySelector('.file-grid')?.textContent.includes('初版验证流程')`), 'return to my files from trash');
     await evalJs(`document.querySelector('[aria-label="切换视图"]').click()`);
@@ -258,6 +274,11 @@ try {
     await until(() => evalJs(`Boolean(document.querySelector('.file-grid .file-card'))`), 'card view');
     await until(() => evalJs(`document.querySelectorAll('.file-cover iframe').length > 0`), 'diagram card previews');
     await sleep(900);
+    await evalJs(`Array.from(document.querySelectorAll('.file-card .card-select')).slice(0,2).forEach(control=>control.click())`);
+    await until(() => evalJs(`document.querySelector('.selection-toolbar')?.textContent.includes('已选择 2 项')`), 'multi-select toolbar');
+    assert(await evalJs(`Array.from(document.querySelectorAll('.selection-toolbar button')).some(button=>button.textContent==='移入回收站')`));
+    await evalJs(`Array.from(document.querySelectorAll('.selection-toolbar button')).find(button=>button.textContent==='取消选择').click()`);
+    assert(await evalJs(`document.querySelector('.selection-toolbar').hidden`));
     const cardExportsBefore = readdirSync(downloads).filter(file => file.endsWith('.png')).length;
     await evalJs(`(() => { const card=Array.from(document.querySelectorAll('.file-card')).find(element=>element.textContent.includes('初版验证流程')); card.dispatchEvent(new PointerEvent('pointerenter')); })()`);
     assert(await evalJs(`document.querySelector('.file-card.is-hovered .card-hover-tools') !== null`));

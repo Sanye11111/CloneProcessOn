@@ -269,6 +269,7 @@ function fileCard(item, heading, actions, trash) {
             select.setAttribute('aria-pressed', String(checked));
             select.setAttribute('aria-label', `${checked ? '取消选择' : '选择'}${item.title}`);
             card.setAttribute('aria-selected', String(checked));
+            shell.dispatchEvent(new Event('diagram-selection-change'));
         }, 'card-select');
         select.setAttribute('aria-pressed', String(selected));
         select.setAttribute('aria-label', `${selected ? '取消选择' : '选择'}${item.title}`);
@@ -359,6 +360,7 @@ function renderList(kind, folderId = null) {
     workspaceTools.replaceChildren(...(!metadata && !trash ? [dateFilter] : []),
         sortMenu, layoutMenu);
     const content = node('div', {}, node('p', { className: 'empty', textContent: '正在加载…' }));
+    const selectionBar = node('div', { className: 'selection-toolbar', hidden: true });
     const actions = [];
     if (trash && has('diagram.delete_own')) actions.push(button('清空回收站', async () => {
         if (!confirm('清空回收站会永久删除其中所有流程图和历史版本，无法恢复。继续吗？')) return;
@@ -372,7 +374,35 @@ function renderList(kind, folderId = null) {
     const breadcrumb = selectedFolder && selectedFolder !== 'root'
         ? workspaceFolders.find(folder => folder.id === selectedFolder)?.name ?? '文件'
         : trash ? '回收站' : shared ? '共享' : global ? '搜索结果' : '文件';
-    main.replaceChildren(pageHeading, node('div', { className: 'workspace-breadcrumb', textContent: breadcrumb }), content);
+    main.replaceChildren(pageHeading, node('div', { className: 'workspace-breadcrumb', textContent: breadcrumb }),
+        selectionBar, content);
+    const updateSelectionBar = () => {
+        const count = selectedDiagramIds.size;
+        selectionBar.hidden = count === 0 || !myFiles;
+        if (!count || !myFiles) return;
+        selectionBar.replaceChildren(node('span', { textContent: `已选择 ${count} 项` }),
+            button('移入回收站', async () => {
+                if (!confirm(`将选中的 ${count} 个流程图移入回收站？`)) return;
+                const result = await data('/diagrams/bulk-trash', {
+                    method: 'POST', json: { ids: [...selectedDiagramIds] }
+                });
+                selectedDiagramIds.clear();
+                notify(`已将 ${result.moved} 个流程图移入回收站。`);
+                updateSelectionBar();
+                await load();
+            }, 'danger'),
+            button('取消选择', () => {
+                selectedDiagramIds.clear();
+                content.querySelectorAll('.file-card[aria-selected=true]').forEach(card => {
+                    card.setAttribute('aria-selected', 'false');
+                    card.querySelector('.card-select')?.setAttribute('aria-pressed', 'false');
+                });
+                updateSelectionBar();
+            }));
+    };
+    shell.addEventListener('diagram-selection-change', updateSelectionBar);
+    signal.addEventListener('abort', () => shell.removeEventListener('diagram-selection-change', updateSelectionBar), { once: true });
+    updateSelectionBar();
     let revision = 0;
     let loaded;
     const thumbnailXml = new Map();
@@ -1104,6 +1134,7 @@ function fillNavigation() {
 }
 
 async function start() {
+    selectedDiagramIds.clear();
     session = await data('/session');
     $('#startup').hidden = true;
     $('#shell').hidden = !session.user;

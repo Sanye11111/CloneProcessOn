@@ -73,13 +73,32 @@ public static class AdminEndpoints
             if (from > to) return Error("起始时间须早于结束时间。");
             var query = db.AuditEntries.AsNoTracking();
             if (!string.IsNullOrWhiteSpace(actor)) query = query.Where(a => a.Actor.Contains(actor.Trim()));
-            if (!string.IsNullOrWhiteSpace(target)) query = query.Where(a => a.Target.Contains(target.Trim()));
+            var diagramIds = Array.Empty<Guid>();
+            if (!string.IsNullOrWhiteSpace(target))
+            {
+                var term = target.Trim();
+                diagramIds = await db.Diagrams.AsNoTracking().Where(d => d.Title.Contains(term))
+                    .Select(d => d.Id).ToArrayAsync(ct);
+                var targetIds = diagramIds.Select(id => id.ToString()).ToArray();
+                query = query.Where(a => a.Target.Contains(term) || targetIds.Contains(a.Target));
+            }
             if (from.HasValue) query = query.Where(a => a.OccurredAt >= from);
             if (to.HasValue) query = query.Where(a => a.OccurredAt < to);
             var total = await query.CountAsync(ct);
             var current = Page(page, total);
             var items = await query.OrderByDescending(a => a.Id).Skip((current - 1) * 20).Take(20).ToListAsync(ct);
-            return Results.Ok(new { items, total, page = current });
+            var diagramTargetIds = items.Select(item => Guid.TryParse(item.Target, out var id) ? id : Guid.Empty)
+                .Where(id => id != Guid.Empty).Distinct().ToArray();
+            var diagramNames = await db.Diagrams.AsNoTracking().Where(d => diagramTargetIds.Contains(d.Id))
+                .Select(d => new { d.Id, d.Title }).ToDictionaryAsync(d => d.Id, d => d.Title, ct);
+            var displayItems = items.Select(item => new
+            {
+                item.Id, item.Actor, item.Action,
+                target = Guid.TryParse(item.Target, out var id) && diagramNames.TryGetValue(id, out var title)
+                    ? title : item.Target,
+                item.OccurredAt, item.Status
+            });
+            return Results.Ok(new { items = displayItems, total, page = current });
         }).RequireAuthorization("admin.log_view");
     }
 

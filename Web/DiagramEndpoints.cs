@@ -59,6 +59,15 @@ public static class DiagramEndpoints
             return Results.Ok(new { deleted });
         }).RequireAuthorization("diagram.delete_own");
 
+        owned.MapPost("/bulk-trash", async (BulkIds input, HttpContext ctx, DiagramService service, CancellationToken ct) =>
+        {
+            var ids = input.Ids?.Distinct().ToArray();
+            if (ids is null || ids.Length is < 1 or > 100) return Error("请选择 1 至 100 个流程图。");
+            var moved = await service.TrashMany(UserId(ctx.User), ids, ct);
+            ctx.Items["AuditTarget"] = $"{moved} diagrams";
+            return Results.Ok(new { moved });
+        }).RequireAuthorization("diagram.delete_own");
+
         owned.MapPut("/{id:guid}/favorite", async (Guid id, HttpContext ctx, DiagramService service,
             FlowDb db, CancellationToken ct) =>
         {
@@ -320,6 +329,7 @@ public static class DiagramEndpoints
     }
 
     private sealed record TitleInput(string? Title, Guid? FolderId);
+    private sealed record BulkIds(Guid[]? Ids);
     private sealed record FolderInput(Guid? FolderId);
     private sealed record ShareInput(int? Hours, DateTimeOffset? ExpiresAt);
     private sealed record VersionInput(long Version);

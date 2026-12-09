@@ -125,6 +125,22 @@ public sealed class DiagramService(FlowDb db)
         return true;
     }
 
+    public async Task<int> TrashMany(Guid user, IReadOnlyCollection<Guid> ids, CancellationToken ct)
+    {
+        if (ids.Count == 0) return 0;
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        var now = DateTimeOffset.UtcNow;
+        var ownedIds = await Active(user).Where(d => ids.Contains(d.Id))
+            .Select(d => d.Id).ToArrayAsync(ct);
+        if (ownedIds.Length == 0) return 0;
+        var changed = await Active(user).Where(d => ownedIds.Contains(d.Id))
+            .ExecuteUpdateAsync(set => set.SetProperty(d => d.DeletedAt, now), ct);
+        await db.Shares.Where(s => ownedIds.Contains(s.DiagramId) && s.RevokedAt == null)
+            .ExecuteUpdateAsync(set => set.SetProperty(s => s.RevokedAt, now), ct);
+        await tx.CommitAsync(ct);
+        return changed;
+    }
+
     private IQueryable<ShareLink> ValidToken(string token, DateTimeOffset now)
     {
         var hash = Hash(token);
