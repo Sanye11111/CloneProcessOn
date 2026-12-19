@@ -11,6 +11,7 @@ public sealed class DiagramService(FlowDb db)
     public const int Limit = 5 * 1024 * 1024;
     private static readonly byte[] Blank = Encoding.UTF8.GetBytes("<mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/></root></mxGraphModel>");
 
+    // 资源级授权查询：不能仅因角色有权限就操作任意图，查询始终绑定当前所有者。
     public IQueryable<Diagram> Owned(Guid user) => db.Diagrams.Where(d => d.OwnerId == user);
     public IQueryable<Diagram> Active(Guid user) => Owned(user).Where(d => d.DeletedAt == null);
 

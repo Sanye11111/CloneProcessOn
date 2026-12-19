@@ -12,6 +12,7 @@ namespace CloneProcessOn.Web;
 
 public static class AccountEndpoints
 {
+    /// <summary>登录成功后把账号角色放入认证 Cookie；后续 RBAC 策略从该角色 Claim 读取身份。</summary>
     public static void Map(RouteGroupBuilder api)
     {
         api.MapGet("/session", async (HttpContext ctx, IAntiforgery tokens, Permissions permissions, CancellationToken ct) => Results.Ok(new
@@ -45,11 +46,31 @@ public static class AccountEndpoints
             db.AuditEntries.Add(new AuditEntry { Actor = account.Name, Action = "登录", Target = account.Id.ToString(), Status = 204 });
             await db.SaveChangesAsync(ct);
             var identity = new ClaimsIdentity([
+                // NameIdentifier 用于资源所有权判断，Role 用于 RBAC 策略，session/credential 用于每请求会话校验。
                 new Claim(ClaimTypes.NameIdentifier, account.Id.ToString()), new Claim(ClaimTypes.Name, account.Name),
                 new Claim(ClaimTypes.Role, account.Role), new Claim("session", session.TokenHash),
                 new Claim("credential", account.CredentialVersion.ToString())
             ], CookieAuthenticationDefaults.AuthenticationScheme);
             await ctx.SignInAsync(new ClaimsPrincipal(identity), new AuthenticationProperties { ExpiresUtc = session.ExpiresAt });
+            return Results.NoContent();
+        }).AllowAnonymous();
+
+        api.MapPost("/register", async (Registration input, FlowDb db, IPasswordHasher<Account> passwords, CancellationToken ct) =>
+        {
+            var name = input.Name?.Trim();
+            if (string.IsNullOrEmpty(name) || name.Length > 40)
+                return Error("用户名须为 1 至 40 个字符。", 400);
+            if (!ValidPassword(input.Password))
+                return Error("密码须为 10 至 128 个字符。", 400);
+            if (input.Password != input.ConfirmPassword)
+                return Error("两次输入的密码不一致。", 400);
+
+            var account = new Account { Name = name, NormalizedName = name.ToUpperInvariant(), Role = Roles.User };
+            account.PasswordHash = passwords.HashPassword(account, input.Password!);
+            db.Accounts.Add(account);
+            try { await db.SaveChangesAsync(ct); }
+            catch (DbUpdateException e) when (e.InnerException is Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 })
+            { return Error("该用户名已被注册，请换一个用户名。", 409); }
             return Results.NoContent();
         }).AllowAnonymous();
 
@@ -66,6 +87,8 @@ public static class AccountEndpoints
         {
             if (input.Current is not { Length: > 0 and <= 128 } || !ValidPassword(input.Password))
                 return Error("请输入当前密码，新密码须为 10 至 128 个字符。");
+            if (input.Password != input.ConfirmPassword)
+                return Error("两次输入的新密码不一致。");
             var user = await db.Accounts.FindAsync([UserId(ctx.User)], ct);
             if (user is null || passwords.VerifyHashedPassword(user, user.PasswordHash, input.Current) == PasswordVerificationResult.Failed)
                 return Error("当前密码不正确。");
@@ -134,5 +157,6 @@ public static class AccountEndpoints
     }
 
     private sealed record Login(string? Name, string? Password);
-    private sealed record PasswordChange(string? Current, string? Password);
+    private sealed record Registration(string? Name, string? Password, string? ConfirmPassword);
+    private sealed record PasswordChange(string? Current, string? Password, string? ConfirmPassword);
 }

@@ -5,15 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CloneProcessOn</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/app.css">
-  <script type="module" src="/app.js"></script>
+  <link rel="stylesheet" href="/app.css?v=20261214-4">
+  <script type="module" src="/app.js?v=20261214-4"></script>
 </head>
 <body>
   <div id="shell" class="shell" hidden>
     <header class="workspace-header">
       <form id="workspace-search" class="header-search" hidden>
         <label class="search-field"><span class="icon icon-search" aria-hidden="true"></span>
-          <input id="workspace-query" type="search" placeholder="搜索文件/协作文件、文件夹，支持全文检索" aria-label="搜索文件/协作文件、文件夹，支持全文检索" maxlength="100">
+          <input id="workspace-query" type="search" placeholder="搜索我的流程图" aria-label="搜索我的流程图" maxlength="100">
         </label>
         <button class="icon-button" type="submit" aria-label="搜索"><span class="icon icon-search" aria-hidden="true"></span></button>
       </form>
@@ -50,9 +50,10 @@
       <h1>CloneProcessOn</h1>
       <form id="login-form">
         <label>用户名<input name="name" autocomplete="username" maxlength="40" required></label>
-        <label>密码<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+        <label>密码<span class="password-field"><input name="password" type="password" autocomplete="current-password" maxlength="128" required><button class="password-visibility-toggle" type="button" aria-label="显示密码" title="显示密码"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"></path><circle cx="12" cy="12" r="3"></circle></svg></button></span></label>
         <p id="login-message" class="error" role="alert"></p>
         <button class="primary" type="submit">登录</button>
+        <button id="register-account" class="register-link" type="button">注册账号</button>
       </form>
     </section>
   </main>

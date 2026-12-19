@@ -14,6 +14,7 @@ public sealed class FlowDb(DbContextOptions<FlowDb> options) : DbContext(options
     public DbSet<Collaborator> Collaborators => Set<Collaborator>();
     public DbSet<DiagramFavorite> DiagramFavorites => Set<DiagramFavorite>();
     public DbSet<DisabledPermission> DisabledPermissions => Set<DisabledPermission>();
+    public DbSet<EnabledPermission> EnabledPermissions => Set<EnabledPermission>();
     public DbSet<AuditEntry> AuditEntries => Set<AuditEntry>();
 
     protected override void OnModelCreating(ModelBuilder model)
@@ -55,6 +56,9 @@ public sealed class FlowDb(DbContextOptions<FlowDb> options) : DbContext(options
         model.Entity<DisabledPermission>().HasKey(p => new { p.Role, p.Permission });
         model.Entity<DisabledPermission>().Property(p => p.Role).HasMaxLength(12);
         model.Entity<DisabledPermission>().Property(p => p.Permission).HasMaxLength(64);
+        model.Entity<EnabledPermission>().HasKey(p => new { p.Role, p.Permission });
+        model.Entity<EnabledPermission>().Property(p => p.Role).HasMaxLength(12);
+        model.Entity<EnabledPermission>().Property(p => p.Permission).HasMaxLength(64);
         model.Entity<AuditEntry>().Property(a => a.Actor).HasMaxLength(40);
         model.Entity<AuditEntry>().Property(a => a.Action).HasMaxLength(150);
         model.Entity<AuditEntry>().Property(a => a.Target).HasMaxLength(150);

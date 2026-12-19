@@ -52,6 +52,12 @@ public static class DatabaseUpgrade
                     Permission nvarchar(64) NOT NULL,
                     PRIMARY KEY (Role, Permission)
                 );
+            IF OBJECT_ID('dbo.EnabledPermissions', 'U') IS NULL
+                CREATE TABLE dbo.EnabledPermissions (
+                    Role nvarchar(12) NOT NULL,
+                    Permission nvarchar(64) NOT NULL,
+                    PRIMARY KEY (Role, Permission)
+                );
             IF OBJECT_ID('dbo.DiagramFavorites', 'U') IS NULL
                 CREATE TABLE dbo.DiagramFavorites (
                     AccountId uniqueidentifier NOT NULL REFERENCES dbo.Accounts(Id) ON DELETE CASCADE,

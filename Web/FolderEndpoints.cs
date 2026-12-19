@@ -12,7 +12,12 @@ public static class FolderEndpoints
         var folders = api.MapGroup("/folders").RequireAuthorization("diagram.edit_own");
         folders.MapGet("", async (HttpContext ctx, FlowDb db, CancellationToken ct) =>
             Results.Ok(await db.Folders.Where(f => f.OwnerId == UserId(ctx.User)).OrderBy(f => f.Name)
-                .Select(f => new { f.Id, f.Name }).ToListAsync(ct)));
+                .Select(f => new
+                {
+                    f.Id,
+                    f.Name,
+                    diagramCount = db.Diagrams.Count(d => d.FolderId == f.Id && d.OwnerId == f.OwnerId && d.DeletedAt == null)
+                }).ToListAsync(ct)));
         folders.MapPost("", async (Input input, HttpContext ctx, FlowDb db, CancellationToken ct) =>
         {
             var name = DiagramEndpoints.ValidTitle(input.Name);

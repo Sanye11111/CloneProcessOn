@@ -2,6 +2,7 @@ namespace CloneProcessOn.Domain;
 
 public static class Roles
 {
+    // RBAC 使用的内置角色标识。角色标识写入登录 Claims，并作为 Permissions.Matrix 的键。
     public const string Guest = "Guest";
     public const string User = "User";
     public const string Admin = "Admin";
@@ -13,6 +14,7 @@ public sealed class Account
     public required string Name { get; set; }
     public required string NormalizedName { get; set; }
     public string PasswordHash { get; set; } = "";
+    // 一个账号只持有一个角色；登录时复制到 ClaimTypes.Role 供授权策略读取。
     public string Role { get; set; } = Roles.User;
     public bool Disabled { get; set; }
     public Guid CredentialVersion { get; set; }
@@ -67,6 +69,12 @@ public sealed class DiagramFavorite
 }
 
 public sealed class DisabledPermission
+{
+    public required string Role { get; set; }
+    public required string Permission { get; set; }
+}
+
+public sealed class EnabledPermission
 {
     public required string Role { get; set; }
     public required string Permission { get; set; }

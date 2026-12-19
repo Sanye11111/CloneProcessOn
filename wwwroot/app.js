@@ -42,6 +42,24 @@ function button(text, action, className = '') {
     return item;
 }
 
+function passwordVisibilityButton() {
+    const control = node('button', { type: 'button', className: 'password-visibility-toggle' });
+    control.setAttribute('aria-label', '显示密码');
+    control.title = '显示密码';
+    const eye = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    eye.setAttribute('viewBox', '0 0 24 24');
+    eye.setAttribute('aria-hidden', 'true');
+    const outline = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    outline.setAttribute('d', 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z');
+    const pupil = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    pupil.setAttribute('cx', '12');
+    pupil.setAttribute('cy', '12');
+    pupil.setAttribute('r', '3');
+    eye.append(outline, pupil);
+    control.append(eye);
+    return control;
+}
+
 function icon(name) {
     const mark = node('span', { className: `icon icon-${name}` });
     mark.setAttribute('aria-hidden', 'true');
@@ -122,8 +140,15 @@ async function request(path, options = {}) {
     }
     if (!response.ok) {
         const info = await response.json().catch(() => ({}));
-        const message = info.message ?? ({ 401: '登录已失效，请刷新页面。', 403: '当前账号没有此操作权限。' }[response.status]
-            ?? '操作未完成，请稍后重试。');
+        const messages = {
+            400: '提交的信息不完整或格式不正确，请检查后重试。',
+            401: '登录已失效，请刷新页面后重新登录。',
+            403: '当前账号没有此操作权限。',
+            404: '目标内容不存在、已删除，或当前账号无法访问。',
+            409: '内容已被更新，请刷新后重试。',
+            413: '文件超过 5 MB 限制，请缩小文件后重试。'
+        };
+        const message = info.message ?? messages[response.status] ?? '操作暂时未能完成，请稍后重试。';
         throw Object.assign(new Error(message), { status: response.status, info });
     }
     return response;
@@ -148,7 +173,6 @@ function relativeTime(value) {
 const formatSize = value => value < 1024 ? `${value} B` : `${(value / 1024).toFixed(1)} KB`;
 const titleInput = value => node('input', { name: 'title', required: true, maxLength: 100, value });
 const has = permission => session.permissions.includes(permission);
-const ordinary = () => session.role === 'User';
 
 function openDialog(title, ...children) {
     modal.replaceChildren(node('h2', { textContent: title }), ...children);
@@ -202,8 +226,8 @@ function page(kind) {
     cleanupEditor = undefined;
     confirmNavigation = undefined;
     shell.classList.remove('editing');
-    $('#workspace-search').hidden = !['diagrams', 'trash', 'shared', 'search', 'metadata'].includes(kind);
-    workspaceTools.hidden = !['diagrams', 'trash', 'shared', 'search', 'favorites'].includes(kind);
+    $('#workspace-search').hidden = !['diagrams', 'trash', 'shared', 'metadata'].includes(kind);
+    workspaceTools.hidden = !['diagrams', 'trash', 'shared', 'favorites'].includes(kind);
     navigation = new AbortController();
     selected = kind;
     for (const control of $('#navigation').querySelectorAll('[data-page]')) {
@@ -305,12 +329,11 @@ function renderList(kind, folderId = null) {
     const metadata = kind === 'metadata';
     const trash = kind === 'trash';
     const shared = kind === 'shared';
-    const global = kind === 'search';
     const favorites = kind === 'favorites';
-    const organizing = !metadata && !trash && !shared && ordinary();
+    const organizing = !metadata && !trash && !shared && has('diagram.edit_own');
     const myFiles = kind === 'diagrams';
     const query = $('#workspace-query');
-    query.placeholder = metadata ? '搜索图文档' : '搜索文件/协作文件、文件夹，支持全文检索';
+    query.placeholder = metadata ? '搜索图文档' : shared ? '搜索与我共享的流程图' : trash ? '搜索回收站中的流程图' : '搜索我的流程图';
     query.setAttribute('aria-label', query.placeholder);
     const order = picker('排序', [['updated', '最近更新'], ['title', '按标题']]);
     order.value = localStorage.getItem('cloneprocess-file-sort') || 'updated';
@@ -318,12 +341,11 @@ function renderList(kind, folderId = null) {
         localStorage.setItem('cloneprocess-file-sort', order.value);
         void load();
     });
-    const folderFilter = picker('所属文件夹', [['', '全部文件'], ['root', '根目录'],
+    const folderFilter = picker('所属文件夹', [['', '根目录文件'],
         ...workspaceFolders.map(folder => [folder.id, folder.name])]);
     folderFilter.value = selectedFolder ?? '';
     folderFilter.addEventListener('change', () => {
         selectedFolder = folderFilter.value || null;
-        if (folderFilter.value === 'root') selectedFolder = 'root';
         fillNavigation();
         void load();
     });
@@ -364,18 +386,25 @@ function renderList(kind, folderId = null) {
     const actions = [];
     if (trash && has('diagram.delete_own')) actions.push(button('清空回收站', async () => {
         if (!confirm('清空回收站会永久删除其中所有流程图和历史版本，无法恢复。继续吗？')) return;
-        const result = await data('/trash', { method: 'DELETE' });
+        if (!confirm('再次确认：永久删除回收站中的全部流程图和历史版本？')) return;
+        const result = await data('/trash?confirmed=true', { method: 'DELETE' });
         selectedDiagramIds.clear();
         notify(`已清空回收站，永久删除 ${result.deleted} 个流程图。`);
         await load();
     }, 'clear-trash'));
-    const pageHeading = heading(metadata ? '全站图文档' : trash ? '回收站' : shared ? '与我共享' : favorites ? '我的收藏' : global ? '全局搜索' : '我的文件', ...actions);
+    const pageHeading = heading(metadata ? '全站图文档' : trash ? '回收站' : shared ? '与我共享' : favorites ? '我的收藏' : '我的文件', ...actions);
     pageHeading.lastElementChild.append(workspaceTools);
-    const breadcrumb = selectedFolder && selectedFolder !== 'root'
-        ? workspaceFolders.find(folder => folder.id === selectedFolder)?.name ?? '文件'
-        : trash ? '回收站' : shared ? '共享' : global ? '搜索结果' : '文件';
-    main.replaceChildren(pageHeading, node('div', { className: 'workspace-breadcrumb', textContent: breadcrumb }),
-        selectionBar, content);
+    let breadcrumb = null;
+    if (myFiles && selectedFolder && selectedFolder !== 'root') {
+        const folder = workspaceFolders.find(item => item.id === selectedFolder);
+        breadcrumb = node('nav', { className: 'workspace-breadcrumb', 'aria-label': '文件夹路径' },
+            button('我的文件', () => {
+                if (!confirmNavigation || confirmNavigation()) renderList('diagrams');
+            }, 'breadcrumb-link'),
+            node('span', { textContent: '›', 'aria-hidden': 'true' }),
+            node('span', { textContent: folder?.name ?? '文件夹', 'aria-current': 'page' }));
+    }
+    main.replaceChildren(pageHeading, ...(breadcrumb ? [breadcrumb] : []), selectionBar, content);
     const updateSelectionBar = () => {
         const count = selectedDiagramIds.size;
         selectionBar.hidden = count === 0 || !myFiles;
@@ -433,7 +462,7 @@ function renderList(kind, folderId = null) {
                     notify('流程图已还原。');
                     await load(result.page);
                 }));
-                if (trash && has('diagram.restore') && has('diagram.delete_own')) {
+                if (trash && has('diagram.delete_own')) {
                     rowActions.push(button('彻底删除', () => deletePermanently(item, () => load(result.page)), 'danger'));
                 }
                 if (!trash) {
@@ -441,7 +470,7 @@ function renderList(kind, folderId = null) {
                         button('导出 PNG', () => openEditor(item.id, kind, 'png')),
                         button('导出 SVG', () => openEditor(item.id, kind, 'svg')),
                         node('a', { href: `/api/diagrams/${item.id}/content?download=true`, textContent: '下载 .drawio' }));
-                    if (item.owner && ordinary() && item.canEdit) rowActions.push(
+                    if (item.owner && item.canEdit) rowActions.push(
                         button('重命名', () => renameDiagram(item, () => load(result.page))),
                         button('移动', () => moveDiagram(item, () => load(result.page))));
                     if (item.owner && has('diagram.delete_own')) rowActions.push(button('移入回收站', async () => {
@@ -464,7 +493,6 @@ function renderList(kind, folderId = null) {
         const empty = filtered ? '找不到匹配的流程图。'
                 : trash ? '回收站为空。' : metadata ? '暂无图文档。' : shared ? '暂无共享给你的流程图。'
                     : favorites ? '暂无收藏的流程图。'
-                    : global ? '暂无可访问的流程图。'
                     : has('diagram.create') ? '暂无流程图，点击“新建流程图”开始。' : '暂无流程图。';
         const noItems = trash
             ? node('div', { className: 'trash-empty' }, icon('trash'), node('span', { textContent: empty }))
@@ -477,10 +505,34 @@ function renderList(kind, folderId = null) {
         const headers = metadata ? ['标题', '创建者', '大小', '创建时间', '更新时间']
             : trash ? ['文件名', '删除时间', '版本', '操作']
                 : ['文件名', '拥有者', '修改时间', '操作'];
-        const list = grid && entries.length ? node('div', { className: 'file-grid' }, ...entries)
+        const fileList = grid && entries.length ? node('div', { className: 'file-grid' }, ...entries)
             : entries.length ? table(headers, listEntries, empty) : noItems;
+        const sections = [];
+        const hasSearch = Boolean(query.value.trim());
+        const showRootFolders = myFiles && (!selectedFolder || selectedFolder === 'root') && !hasSearch;
+        if (showRootFolders) {
+            const folderSearch = query.value.trim().toLocaleLowerCase();
+            const folderCards = workspaceFolders.filter(folder => !folderSearch || folder.name.toLocaleLowerCase().includes(folderSearch)).map(folder => {
+                const card = button('', () => {
+                    if (!confirmNavigation || confirmNavigation()) renderList('diagrams', folder.id);
+                }, 'folder-card');
+                card.append(icon('folder'), node('span', { className: 'folder-card-name', textContent: folder.name }),
+                    node('span', { className: 'folder-card-count', textContent: `${folder.diagramCount ?? 0} 项` }));
+                card.title = `${folder.name}，${folder.diagramCount ?? 0} 项`;
+                return card;
+            });
+            sections.push(node('section', { className: 'workspace-section folder-section' },
+                node('h2', { textContent: '文件夹' }),
+                folderCards.length ? node('div', { className: 'folder-grid' }, ...folderCards)
+                    : node('p', { className: 'section-empty', textContent: '暂无文件夹' })));
+        }
+        if (myFiles && selectedFolder && selectedFolder !== 'root')
+            sections.push(node('h2', { className: 'workspace-section-title' }, '文件'));
+        const list = fileList;
         list.classList.add('diagram-results');
-        content.replaceChildren(list, pagination(result, load));
+        sections.push(node('section', { className: 'workspace-section file-section' },
+            ...(showRootFolders ? [node('h2', { textContent: '文件' })] : []), list));
+        content.replaceChildren(...sections, pagination(result, load));
         thumbnailObserver.disconnect();
         if (grid && !trash) content.querySelectorAll('.file-cover[data-diagram-id]')
             .forEach(cover => thumbnailObserver.observe(cover));
@@ -490,9 +542,10 @@ function renderList(kind, folderId = null) {
         const requestNumber = ++revision;
         try {
             const params = new URLSearchParams({ q: query.value.trim(), page: current, sort: order.value, trash,
-                scope: shared ? 'shared' : global ? 'all' : favorites ? 'favorites' : 'own' });
+                scope: shared ? 'shared' : favorites ? 'favorites' : 'own' });
             if (myFiles && selectedFolder === 'root') params.set('root', 'true');
             else if (myFiles && selectedFolder) params.set('folder', selectedFolder);
+            else if (myFiles && params.get('q')) params.set('root', 'false');
             dates(params, from, to);
             const result = await data(`${metadata ? '/admin/metadata' : '/diagrams'}?${params}`, { signal });
             if (requestNumber !== revision || signal.aborted) return;
@@ -626,8 +679,9 @@ function searchPage(kind, title, action, fields, endpoint, query, headers, rende
 }
 
 function passwordInput(name = 'password', current = false) {
-    return node('input', { name, required: true, type: 'password', minLength: current ? 1 : 10,
+    const input = node('input', { name, required: true, type: 'password', minLength: current ? 1 : 10,
         maxLength: 128, autocomplete: current ? 'current-password' : 'new-password' });
+    return node('span', { className: 'password-field' }, input, passwordVisibilityButton());
 }
 
 function accountsPage() {
@@ -698,12 +752,12 @@ async function rolesPage() {
     const panel = node('div', { className: 'panel' }, node('p', { className: 'empty', textContent: '正在加载…' }));
     main.replaceChildren(heading('角色与权限'), panel);
     try {
-        const roles = await data('/admin/roles', { signal });
+        const result = await data('/admin/roles', { signal });
         if (signal.aborted) return;
-        const matrix = Object.entries(permissionLabels).map(([code, label]) => [label, ...roles.map(role => {
-            if (!role.allowed.includes(code)) return '—';
-            const check = node('input', { type: 'checkbox', checked: role.enabled.includes(code),
-                disabled: code === 'admin.user_manage' });
+        const roles = result.roles;
+        const matrix = result.permissions.map(code => [permissionLabels[code] ?? code, ...roles.map(role => {
+            const label = permissionLabels[code] ?? code;
+            const check = node('input', { type: 'checkbox', checked: role.enabled.includes(code) });
             check.setAttribute('aria-label', `${roleLabels[role.role]} ${label}`);
             check.dataset.role = role.role;
             check.value = code;
@@ -715,7 +769,8 @@ async function rolesPage() {
             await request(`/admin/roles/${role.role}`, { method: 'PUT', json: { enabled } });
             session = await data('/session');
             fillNavigation();
-            notify('权限已保存。');
+            notify('权限配置已保存。');
+            await rolesPage();
         }, 'primary'));
         panel.replaceChildren(table(['权限', ...roles.map(r => roleLabels[r.role])], matrix, '暂无角色。'),
             node('div', { className: 'row pagination' }, ...actions));
@@ -747,7 +802,6 @@ async function openEditor(id, back = 'diagrams', exportFormat = null) {
     try {
         const item = await data(path, { signal });
         let version = item.version;
-        const ordinaryUser = ordinary();
         const content = async () => {
             const response = await request(`${path}/content`, { signal });
             version = Number(response.headers.get('X-Diagram-Version'));
@@ -797,7 +851,7 @@ async function openEditor(id, back = 'diagrams', exportFormat = null) {
         editorRail.setAttribute('aria-label', '编辑器面板');
         const editorLayout = node('div', { className: 'editor-layout' }, editorRail,
             node('div', { className: 'panel editor-frame' }, frame));
-        const canShare = ordinaryUser && item.owner && has('diagram.share');
+        const canShare = item.owner && has('diagram.share');
         const saveButton = button('保存', () => send({ action: 'invokeAction', actionName: 'save' }), canShare ? '' : 'primary');
         saveButton.disabled = true;
         let loadTimer;
@@ -850,7 +904,7 @@ async function openEditor(id, back = 'diagrams', exportFormat = null) {
             if (message.event === 'configure') {
                 send({ action: 'configure', config: { sidebarWidth: 246, defaultFonts: ['Arial', 'Microsoft YaHei', 'Georgia'],
                     hideMenus: ['extras', 'help'],
-                    hideMenuItems: ['new', 'open', 'openRecent', 'save', 'saveAs', 'saveAndExit', 'publish', 'plugins', 'help',
+                    hideMenuItems: ['new', 'open', 'openRecent', 'save', 'saveAs', 'saveAndExit', 'publish', 'plugins', 'help', 'insertAdvanced',
                         'about', 'support', 'embed', 'configuration', 'extras', 'export', 'simpleExport', 'share',
                         'newLibrary', 'openLibraryFrom', 'comments', 'generate', 'fromText', 'plantUml', 'formatSql',
                         'csv', 'mermaid', 'insertTemplate', 'insertLink', 'editLink', 'openLink', 'insertImage'] } });
@@ -901,14 +955,14 @@ async function openEditor(id, back = 'diagrams', exportFormat = null) {
             if (!modified || confirm('未保存的修改将丢失。返回列表？')) renderList(back);
         }, 'back-button');
         const actions = [];
-        if (ordinaryUser) {
+        if (item.canEdit) {
             actions.push(button('版本', () => showHistory(path, () => version, modified && !busy, reload)));
         }
         if (item.canEdit) {
             actions.push(menu('导出', [exportButton('png'), exportButton('svg'),
-                ...(ordinaryUser ? [node('a', { href: `/api${path}/content?download=true`, textContent: '下载 .drawio' })] : [])]));
+                node('a', { href: `/api${path}/content?download=true`, textContent: '下载 .drawio' })]));
         }
-        if (ordinaryUser) {
+        if (has('diagram.create') || item.owner && has('diagram.transfer')) {
             const more = [];
             if (has('diagram.create')) more.push(button('另存副本', () => copyDiagram(path, item)));
             if (item.owner && has('diagram.transfer')) more.push(button('转交所有权', () => {
@@ -1053,10 +1107,6 @@ function fillNavigation() {
     };
 
     if (has('diagram.edit_own')) {
-        const recent = button('最近', () => navigate(() => renderList('diagrams')));
-        recent.prepend(icon('clock'));
-        recent.dataset.page = 'recent';
-        items.push(recent);
         const tree = node('section', { className: 'sidebar-file-tree' });
         const header = node('div', { className: 'tree-heading' });
         const disclosure = button('', () => {
@@ -1106,9 +1156,8 @@ function fillNavigation() {
     }
 
     const links = [];
-    if (ordinary()) links.push(['shared', '与我共享', () => renderList('shared'), 'share'],
-        ['search', '全局搜索', () => renderList('search'), 'search']);
-    if (has('diagram.edit_own') || ordinary())
+    if (has('diagram.edit_shared')) links.push(['shared', '与我共享', () => renderList('shared'), 'share']);
+    if (has('diagram.edit_own') || has('diagram.edit_shared'))
         links.push(['favorites', '我的收藏', () => renderList('favorites'), 'star']);
     if (links.length) items.push(node('div', { className: 'sidebar-divider' }));
     items.push(node('div', { className: 'sidebar-divider' }));
@@ -1116,7 +1165,8 @@ function fillNavigation() {
     if (has('admin.metadata_view') || has('admin.user_manage') || has('admin.log_view'))
         items.push(node('div', { className: 'sidebar-divider' }));
     if (has('admin.metadata_view')) links.push(['metadata', '全站图文档', () => renderList('metadata'), 'list']);
-    if (has('admin.user_manage')) links.push(['accounts', '用户管理', accountsPage, 'user'], ['roles', '角色与权限', rolesPage, 'roles']);
+    if (has('admin.user_manage')) links.push(['accounts', '用户管理', accountsPage, 'user']);
+    if (session.role === 'Admin') links.push(['roles', '角色与权限', rolesPage, 'roles']);
     if (has('admin.log_view')) links.push(['logs', '操作日志', logsPage, 'clock']);
     for (const [kind, label, action, iconName] of links) {
         const control = button(label, () => navigate(action));
@@ -1130,7 +1180,7 @@ function fillNavigation() {
     $('#sidebar-create').hidden = !has('diagram.create');
     const createFolder = $('#new-folder');
     createFolder.hidden = !has('diagram.edit_own');
-    $('#import-diagram').hidden = !ordinary();
+    $('#import-diagram').hidden = !has('diagram.create');
 }
 
 async function start() {
@@ -1167,6 +1217,31 @@ $('#login-form').addEventListener('submit', async event => {
     } catch (error) { message.textContent = error.message; }
     finally { submit.disabled = false; }
 });
+$('#register-account').addEventListener('click', () => {
+    const name = node('input', { name: 'name', required: true, maxLength: 40, autocomplete: 'username' });
+    formDialog('注册账号', [
+        node('label', {}, '用户名（1 至 40 个字符）', name),
+        node('label', {}, '密码（10 至 128 个字符）', passwordInput()),
+        node('label', {}, '确认密码', passwordInput('confirmPassword'))
+    ], '注册', async form => {
+        await request('/register', { method: 'POST', json: Object.fromEntries(form) });
+        modal.close();
+        $('#login-form input[name=name]').value = String(form.get('name')).trim();
+        $('#login-form input[name=password]').value = '';
+        $('#login-message').textContent = '注册成功，请登录。';
+        $('#login-form input[name=password]').focus();
+    });
+});
+document.addEventListener('click', event => {
+    const control = event.target.closest('.password-visibility-toggle');
+    if (!control) return;
+    const input = control.closest('.password-field')?.querySelector('input');
+    if (!input) return;
+    const visible = input.type === 'password';
+    input.type = visible ? 'text' : 'password';
+    control.setAttribute('aria-label', visible ? '隐藏密码' : '显示密码');
+    control.title = control.getAttribute('aria-label');
+});
 $('#new-diagram').addEventListener('click', () => createDiagram().catch(error => notify(error.message)));
 $('#new-diagram-menu').addEventListener('click', () => createDiagram().catch(error => notify(error.message)));
 $('#new-folder').addEventListener('click', () => editFolder());
@@ -1181,8 +1256,11 @@ $('#logout').addEventListener('click', async () => {
 });
 $('#change-password').addEventListener('click', () => formDialog('修改密码', [
     node('label', {}, '当前密码', passwordInput('current', true)),
-    node('label', {}, '新密码（至少 10 字符）', passwordInput())
+    node('label', {}, '新密码（至少 10 字符）', passwordInput()),
+    node('label', {}, '确认新密码', passwordInput('confirmPassword'))
 ], '保存并重新登录', async form => {
+    if (form.get('password') !== form.get('confirmPassword'))
+        throw new Error('两次输入的新密码不一致。');
     await request('/password', { method: 'POST', json: Object.fromEntries(form) });
     modal.close();
     page('diagrams');

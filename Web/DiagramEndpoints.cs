@@ -20,18 +20,23 @@ public static class DiagramEndpoints
             var shared = scope == "shared";
             var global = scope == "all";
             var favorites = scope == "favorites";
-            if ((shared || global) && !ctx.User.IsInRole(Roles.User)) return Results.Forbid();
-            if (from > to) return Error("创建时间的起点须早于终点。");
             var grants = await Grants(ctx, permissions, ct);
+            if (shared && !grants.Contains("diagram.edit_shared")) return Results.Forbid();
+            if (from > to) return Error("创建时间的起点须早于终点。");
             var withinRetention = DateTimeOffset.UtcNow.AddDays(-30);
             var query = trash == true
                 ? diagrams.Owned(user).Where(d => d.DeletedAt >= withinRetention)
                 : favorites
-                    ? diagrams.Accessible(user, true, true, false).Where(d => db.DiagramFavorites.Any(f => f.AccountId == user && f.DiagramId == d.Id))
-                    : shared || global ? diagrams.Accessible(user, global, true, false) : diagrams.Active(user);
+                    ? diagrams.Accessible(user, grants.Contains("diagram.edit_own"), grants.Contains("diagram.edit_shared"), false).Where(d => db.DiagramFavorites.Any(f => f.AccountId == user && f.DiagramId == d.Id))
+                    : shared || global ? diagrams.Accessible(user, global, grants.Contains("diagram.edit_shared"), false) : diagrams.Active(user);
+            if (scope == "own" && trash != true)
+            {
+                if (folder.HasValue) query = query.Where(d => d.OwnerId == user && d.FolderId == folder);
+                else if (root != false) query = query.Where(d => d.OwnerId == user && d.FolderId == null);
+            }
             if (!string.IsNullOrWhiteSpace(q)) query = query.Where(d => d.Title.Contains(q.Trim()));
-            if (!shared && folder.HasValue) query = query.Where(d => d.OwnerId == user && d.FolderId == folder);
-            else if (!shared && root == true) query = query.Where(d => d.OwnerId == user && d.FolderId == null);
+            if (scope != "own" && !shared && folder.HasValue) query = query.Where(d => d.OwnerId == user && d.FolderId == folder);
+            else if (scope != "own" && !shared && root == true) query = query.Where(d => d.OwnerId == user && d.FolderId == null);
             if (from.HasValue) query = query.Where(d => d.CreatedAt >= from);
             if (to.HasValue) query = query.Where(d => d.CreatedAt < to);
             var total = await query.CountAsync(ct);
@@ -50,8 +55,9 @@ public static class DiagramEndpoints
             return Results.Ok(new { items, total, page = current });
         });
 
-        api.MapDelete("/trash", async (HttpContext ctx, FlowDb db, CancellationToken ct) =>
+        api.MapDelete("/trash", async (bool? confirmed, HttpContext ctx, FlowDb db, CancellationToken ct) =>
         {
+            if (confirmed != true) return Error("请再次确认清空回收站。", 400);
             var user = UserId(ctx.User);
             var deleted = await db.Diagrams.Where(d => d.OwnerId == user && d.DeletedAt != null)
                 .ExecuteDeleteAsync(ct);
@@ -69,10 +75,12 @@ public static class DiagramEndpoints
         }).RequireAuthorization("diagram.delete_own");
 
         owned.MapPut("/{id:guid}/favorite", async (Guid id, HttpContext ctx, DiagramService service,
-            FlowDb db, CancellationToken ct) =>
+            Permissions permissions, FlowDb db, CancellationToken ct) =>
         {
             var user = UserId(ctx.User);
-            var access = await service.Accessible(user, true, ctx.User.IsInRole(Roles.User), false)
+            var grants = await Grants(ctx, permissions, ct);
+            var access = await service.Accessible(user, grants.Contains("diagram.edit_own"),
+                grants.Contains("diagram.edit_shared"), false)
                 .AnyAsync(d => d.Id == id, ct);
             if (!access) return Missing();
             await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
@@ -117,7 +125,7 @@ public static class DiagramEndpoints
             var d = await service.Create(UserId(ctx.User), title, buffer.ToArray(), ct);
             ctx.Items["AuditTarget"] = d!.Id;
             return Results.Ok(new { d!.Id, d.Title, d.Version });
-        }).RequireAuthorization("diagram.create").RequireAuthorization(p => p.RequireRole(Roles.User));
+        }).RequireAuthorization("diagram.create");
 
         var diagram = owned.MapGroup("/{id:guid}");
         diagram.MapGet("", async (Guid id, HttpContext ctx, DiagramService service, Permissions permissions, CancellationToken ct) =>
@@ -133,7 +141,6 @@ public static class DiagramEndpoints
         diagram.MapGet("/content", async (Guid id, long? number, bool? download, HttpContext ctx,
             DiagramService service, Permissions permissions, CancellationToken ct) =>
         {
-            if ((download == true || number.HasValue) && !ctx.User.IsInRole(Roles.User)) return Results.Forbid();
             var access = await Access(ctx, service, permissions, ct);
             var allowed = download == true || number.HasValue ? access.Editable : access.Readable;
             var snapshot = await service.ReadSnapshot(allowed, id, number, ct);
@@ -154,6 +161,7 @@ public static class DiagramEndpoints
             return await Save(service, access.Editable, id, version, bytes, ct);
         }).RequireAuthorization("diagram.write");
 
+        // 权限点在处理器前由授权中间件拦截；通过后再以 Active(UserId) 校验目标图归属。
         diagram.MapPut("/title", async (Guid id, TitleInput input, HttpContext ctx, DiagramService service, CancellationToken ct) =>
         {
             var title = ValidTitle(input.Title);
@@ -162,11 +170,11 @@ public static class DiagramEndpoints
             var changed = await service.Active(UserId(ctx.User)).Where(d => d.Id == id)
                 .ExecuteUpdateAsync(set => set.SetProperty(d => d.Title, title).SetProperty(d => d.UpdatedAt, now), ct);
             return changed == 0 ? Missing() : Results.NoContent();
-        }).RequireAuthorization("diagram.edit_own").RequireAuthorization(p => p.RequireRole(Roles.User));
+        }).RequireAuthorization("diagram.edit_own");
 
         diagram.MapPut("/folder", async (Guid id, FolderInput input, HttpContext ctx, DiagramService service, CancellationToken ct) =>
-            await service.Move(UserId(ctx.User), id, input.FolderId, ct) ? Results.NoContent() : Error("图或文件夹不存在。", 404))
-            .RequireAuthorization("diagram.edit_own").RequireAuthorization(p => p.RequireRole(Roles.User));
+            await service.Move(UserId(ctx.User), id, input.FolderId, ct) ? Results.NoContent() : Error("流程图不存在，或目标文件夹不属于当前账号。", 404))
+            .RequireAuthorization("diagram.edit_own");
 
         diagram.MapPost("/copy", async (Guid id, TitleInput input, HttpContext ctx, DiagramService service,
             Permissions permissions, CancellationToken ct) =>
@@ -178,7 +186,7 @@ public static class DiagramEndpoints
             if (bytes is null) return Missing();
             var d = await service.Create(UserId(ctx.User), title, bytes, ct, input.FolderId);
             return d is null ? MissingFolder() : Results.Ok(new { d.Id, d.Title, d.Version });
-        }).RequireAuthorization("diagram.create", "diagram.write").RequireAuthorization(p => p.RequireRole(Roles.User));
+        }).RequireAuthorization("diagram.create", "diagram.write");
 
         diagram.MapDelete("", async (Guid id, HttpContext ctx, DiagramService service, CancellationToken ct) =>
             await service.Trash(UserId(ctx.User), id, ct) ? Results.NoContent() : Missing())
@@ -201,7 +209,7 @@ public static class DiagramEndpoints
             var deleted = await service.Owned(UserId(ctx.User)).Where(d => d.Id == id && d.DeletedAt >= cutoff)
                 .ExecuteDeleteAsync(ct);
             return deleted == 1 ? Results.NoContent() : Missing();
-        }).RequireAuthorization("diagram.restore", "diagram.delete_own");
+        }).RequireAuthorization("diagram.delete_own");
 
         diagram.MapGet("/versions", async (Guid id, HttpContext ctx, DiagramService service, FlowDb db,
             Permissions permissions, CancellationToken ct) =>
@@ -211,7 +219,7 @@ public static class DiagramEndpoints
                 .OrderByDescending(v => v.Number)
                 .Select(v => new { v.Number, v.CreatedAt }).ToListAsync(ct);
             return history.Count == 0 ? Missing() : Results.Ok(history);
-        }).RequireAuthorization("diagram.write").RequireAuthorization(p => p.RequireRole(Roles.User));
+        }).RequireAuthorization("diagram.write");
 
         diagram.MapPost("/versions/{number:long}/rollback", async (Guid id, long number, VersionInput input, HttpContext ctx,
             DiagramService service, Permissions permissions, CancellationToken ct) =>
@@ -219,7 +227,7 @@ public static class DiagramEndpoints
             var access = await Access(ctx, service, permissions, ct);
             var bytes = await service.Read(access.Editable, id, number, ct);
             return bytes is null ? Missing() : await Save(service, access.Editable, id, input.Version, bytes, ct);
-        }).RequireAuthorization("diagram.write").RequireAuthorization(p => p.RequireRole(Roles.User));
+        }).RequireAuthorization("diagram.write");
 
         var shares = diagram.MapGroup("/share").RequireAuthorization("diagram.share");
         shares.MapGet("", async (Guid id, HttpContext ctx, DiagramService service, CancellationToken ct) =>
@@ -320,10 +328,11 @@ public static class DiagramEndpoints
     private static async Task<(IQueryable<Diagram> Readable, IQueryable<Diagram> Editable)> Access(
         HttpContext ctx, DiagramService service, Permissions permissions, CancellationToken ct)
     {
+        // 组合当前角色权限、用户 ID 和协作者记录，产生只包含当前请求可读/可编辑资源的查询。
         var grants = await Grants(ctx, permissions, ct);
         var user = UserId(ctx.User);
         var own = grants.Contains("diagram.edit_own");
-        var shared = ctx.User.IsInRole(Roles.User);
+        var shared = grants.Contains("diagram.edit_shared");
         return (service.Accessible(user, own, shared, false),
             service.Accessible(user, own, shared && grants.Contains("diagram.edit_shared"), true));
     }

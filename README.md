@@ -1,6 +1,6 @@
 # CloneProcessOn
 
-项目使用 .NET 10、ASP.NET Core、EF Core、SQL Server 和自托管 draw.io。业务 API 与编辑器静态资源在同一进程启动，默认工作台地址为 `http://localhost:5189`，编辑器地址为 `http://127.0.0.1:5190`。
+项目使用 .NET 10、ASP.NET Core、EF Core、SQL Server 和自托管 draw.io。业务 API 与编辑器静态资源在同一进程启动，默认工作台地址为 `http://localhost:5189`，编辑器地址为 `http://localhost:5190`。两者使用相同主机名和不同端口，以便编辑器入口复用工作台登录 Cookie。本地回环别名 `localhost`、`127.0.0.1` 和 `::1` 会按工作台请求地址自动匹配。
 
 ## 在 Windows 启动
 
@@ -13,7 +13,7 @@
    dotnet run --no-launch-profile
    ```
 
-3. 打开 `http://localhost:5189`，用 `admin` 和刚设置的密码登录。进入「用户管理」，为普通用户创建账号，再退出并用该账号登录，体验版本和分享功能。分享链接在未登录的浏览器窗口中打开。
+3. 打开 `http://localhost:5189`，用 `admin` 和刚设置的密码登录。新用户可在登录页注册普通账号，管理员仍可从「用户管理」创建、停用和重置账号。进入「角色与权限」可为 Guest、User、Admin 配置全部已实现权限点。分享链接在未登录的浏览器窗口中打开。
 
 首次构建需要还原 NuGet 依赖。绘图静态资源由本地进程提供，保存的数据保存在 SQL Server。首次启动会为初版数据库增量添加新表和字段，可继续使用已有账号和图文档。应用账号需要执行相应数据库 DDL 的权限。
 
@@ -25,13 +25,13 @@
 - 导入和下载原始 `.drawio`，在编辑器导出 PNG、SVG。版本保存、并发冲突处理、最近 20 版、历史预览和回滚。
 - 生成带可选有效期的只读链接，查看状态和访问次数，以及撤销链接。所有者可添加查看或编辑协作者、调整权限、移除协作者和转交图文档。转交后原所有者成为编辑协作者，旧分享链接失效。完整链接仅在生成时显示，数据库保存 token 哈希。撤销后后续内容请求立即失效，已打开的前台访客页通过状态探测移除画布。
 
-功能页使用静态 HTML 和原生 JavaScript，业务入口为 ASP.NET Core Minimal API。权限矩阵的空白项固定，管理员可调整题目授权上限内的权限。管理员用户管理权限固定启用，当前管理员不能停用自己或变更自己的角色。
+功能页使用静态 HTML 和原生 JavaScript，业务入口为 ASP.NET Core Minimal API。管理员可修改三种角色对全部已实现权限点的配置；新增授权与撤销项均保存于 SQL Server。角色配置入口要求 Admin 身份，账号管理权限可配置给其他角色，当前管理员不能停用自己或更改自己的角色。
 
 ## 内网发布
 
 在开发机执行 `dotnet publish CloneProcessOn.csproj -c Release -o <输出目录>`，复制发布目录到装有 .NET 10 ASP.NET Core Runtime 的内网主机。从该目录运行 `dotnet CloneProcessOn.dll`。发布目录含浏览器运行所需的 draw.io 静态资源及许可证，源码随项目目录中的 `third-party/drawio` 提供。
 
-通过 `Hosting__SiteOrigin` 和 `Hosting__EditorOrigin` 指定客户端浏览器可访问的两个内网地址。两者需要不同主机名和端口，例如 `http://diagrams.intranet:5189` 与 `http://draw.intranet:5190`，并都解析到部署主机。用 `ConnectionStrings__Flowdesk` 配置专用 SQL Server 数据库。首次启动的管理员密码设置方式与本地一致。HTTPS 部署需要为 Kestrel 配置受信任证书。
+通过 `Hosting__SiteOrigin` 和 `Hosting__EditorOrigin` 指定客户端浏览器可访问的两个内网地址。两者须使用同一内网主机名和不同端口，例如 `http://diagrams.intranet:5189` 与 `http://diagrams.intranet:5190`，并都解析到部署主机，以便编辑器入口复用工作台登录 Cookie。仅本机回环的不同写法（`localhost`、`127.0.0.1`、`::1`）会随当前请求主机自动匹配。用 `ConnectionStrings__Flowdesk` 配置专用 SQL Server 数据库。首次启动的管理员密码设置方式与本地一致。HTTPS 部署需要为 Kestrel 配置受信任证书。
 
 ## 设计与验收
 
